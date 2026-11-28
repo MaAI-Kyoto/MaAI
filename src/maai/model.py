@@ -255,6 +255,7 @@ class Maai():
         mimi_local_onnx_int8_meta_path: str | None = None,
         mimi_onnx_cpu_intra_threads: int | None = None,
         mimi_onnx_cpu_inter_threads: int | None = None,
+        mimi_onnx_allow_spinning: bool = False,
         cache_dir: str = None,
         force_download: bool = False,
         use_kv_cache: bool = True,
@@ -292,6 +293,9 @@ class Maai():
             mimi_local_onnx_int8_meta_path (str | None): Path to local INT8 ONNX meta.
             mimi_onnx_cpu_intra_threads (int | None): ONNX CPU intra-op threads.
             mimi_onnx_cpu_inter_threads (int | None): ONNX CPU inter-op threads.
+            mimi_onnx_allow_spinning (bool): Whether the ONNX CPU threads keep spinning between
+                inferences (ONNX Runtime's default). Off by default so that the idle threads do not
+                occupy the cores in real-time use; the outputs are identical either way.
             cache_dir (str): Cache directory for model weights.
             force_download (bool): Force download of model weights.
             use_kv_cache (bool): Whether to use KV caching during inference.
@@ -355,6 +359,7 @@ class Maai():
             conf.mimi_onnx_cpu_intra_threads = int(mimi_onnx_cpu_intra_threads)
         if mimi_onnx_cpu_inter_threads is not None:
             conf.mimi_onnx_cpu_inter_threads = int(mimi_onnx_cpu_inter_threads)
+        conf.mimi_onnx_allow_spinning = bool(mimi_onnx_allow_spinning)
         fp32_onnx = mimi_local_onnx_fp32_path or mimi_onnx_fp32_path
         fp32_meta = mimi_local_onnx_fp32_meta_path or mimi_onnx_fp32_meta_path
         int8_onnx = mimi_local_onnx_int8_path or mimi_onnx_int8_path
@@ -973,6 +978,7 @@ class MaaiMultiple:
         mimi_local_onnx_int8_meta_path: str | None = None,
         mimi_onnx_cpu_intra_threads: int | None = None,
         mimi_onnx_cpu_inter_threads: int | None = None,
+        mimi_onnx_allow_spinning: bool = False,
         cache_dir: str = None,
         force_download: bool = False,
         use_kv_cache: bool = True,
@@ -1011,6 +1017,7 @@ class MaaiMultiple:
             mimi_local_onnx_int8_meta_path=mimi_local_onnx_int8_meta_path,
             mimi_onnx_cpu_intra_threads=mimi_onnx_cpu_intra_threads,
             mimi_onnx_cpu_inter_threads=mimi_onnx_cpu_inter_threads,
+            mimi_onnx_allow_spinning=mimi_onnx_allow_spinning,
             cache_dir=cache_dir,
             force_download=force_download,
             use_kv_cache=use_kv_cache,

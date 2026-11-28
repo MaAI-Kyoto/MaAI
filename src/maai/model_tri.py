@@ -53,6 +53,7 @@ class MaaiTri:
         mimi_local_onnx_int8_meta_path: str | None = None,
         mimi_onnx_cpu_intra_threads: int | None = None,
         mimi_onnx_cpu_inter_threads: int | None = None,
+        mimi_onnx_allow_spinning: bool = False,
         cache_dir: str | None = None,
         force_download: bool = False,
         return_p_bins: bool = False,
@@ -81,6 +82,9 @@ class MaaiTri:
             mimi_local_onnx_int8_meta_path (str | None): Its JSON sidecar.
             mimi_onnx_cpu_intra_threads (int | None): ONNX CPU intra-op threads.
             mimi_onnx_cpu_inter_threads (int | None): ONNX CPU inter-op threads.
+            mimi_onnx_allow_spinning (bool): Whether the ONNX CPU threads keep spinning between
+                inferences (ONNX Runtime's default). Off by default so that the idle threads do not
+                occupy the cores in real-time use; the outputs are identical either way.
             cache_dir (str | None): Cache directory for downloaded files.
             force_download (bool): Force re-download of hub files.
             return_p_bins (bool): Also return ``p_bins`` ([speaker][bin] probabilities).
@@ -129,6 +133,7 @@ class MaaiTri:
             enc_conf.mimi_onnx_cpu_intra_threads = int(mimi_onnx_cpu_intra_threads)
         if mimi_onnx_cpu_inter_threads is not None:
             enc_conf.mimi_onnx_cpu_inter_threads = int(mimi_onnx_cpu_inter_threads)
+        enc_conf.mimi_onnx_allow_spinning = bool(mimi_onnx_allow_spinning)
         for name, value in (
             ("mimi_onnx_fp32_path", mimi_local_onnx_fp32_path),
             ("mimi_onnx_fp32_meta_path", mimi_local_onnx_fp32_meta_path),

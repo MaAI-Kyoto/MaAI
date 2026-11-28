@@ -1111,6 +1111,7 @@ class EncoderMimiOnnx(EncoderMimi):
         runtime_device: str = "cpu",
         onnx_cpu_intra_threads: int = 2,
         onnx_cpu_inter_threads: int = 1,
+        onnx_allow_spinning: bool = False,
         output_dim: int = 512,
         frames_per_call: int = 1,
     ):
@@ -1126,6 +1127,10 @@ class EncoderMimiOnnx(EncoderMimi):
             runtime_device (str): Device to run the ONNX model on ('cpu', 'cuda').
             onnx_cpu_intra_threads (int): Number of intra-op threads for CPU execution.
             onnx_cpu_inter_threads (int): Number of inter-op threads for CPU execution.
+            onnx_allow_spinning (bool): Whether the CPU threads keep spinning between inferences
+                (ORT's ``session.*.allow_spinning``, on by default in ORT). Off by default here:
+                in real-time use the spinning threads occupy the cores between frames and starve
+                the VAP model and other processes. The outputs are identical either way.
             output_dim (int): Mimi embedding dim (kyutai/mimi default 512).
             frames_per_call (int): Number of target VAP frames in one ONNX call.
         """
@@ -1180,6 +1185,7 @@ class EncoderMimiOnnx(EncoderMimi):
         self._onnx_inputs: dict[str, np.ndarray] = {}
         self._onnx_cpu_intra_threads = int(onnx_cpu_intra_threads)
         self._onnx_cpu_inter_threads = int(onnx_cpu_inter_threads)
+        self._onnx_allow_spinning = bool(onnx_allow_spinning)
         self._onnx_cuda_pad_slot0: list[Any] = []
         self._onnx_cuda_pad_slot1: list[Any] = []
         self._onnx_cuda_past_slot0: list[Any] = []
@@ -1219,12 +1225,16 @@ class EncoderMimiOnnx(EncoderMimi):
             providers = ["CPUExecutionProvider"]
             intra = int(so.intra_op_num_threads)
             inter = int(so.inter_op_num_threads)
+            spin = "1" if self._onnx_allow_spinning else "0"
+            so.add_session_config_entry("session.intra_op.allow_spinning", spin)
+            so.add_session_config_entry("session.inter_op.allow_spinning", spin)
 
         cache_key = (
             os.path.abspath(self._onnx_model_path),
             self._use_cuda,
             intra,
             inter,
+            self._onnx_allow_spinning if not self._use_cuda else None,
             tuple(p[0] if isinstance(p, tuple) else p for p in providers),
         )
         cached = EncoderMimiOnnx._ORT_SESSION_CACHE.get(cache_key)
@@ -1746,6 +1756,7 @@ def build_audio_encoder(conf, cpc_model: str = ""):
             runtime_device=runtime_device,
             onnx_cpu_intra_threads=getattr(conf, "mimi_onnx_cpu_intra_threads", 4),
             onnx_cpu_inter_threads=getattr(conf, "mimi_onnx_cpu_inter_threads", 1),
+            onnx_allow_spinning=getattr(conf, "mimi_onnx_allow_spinning", False),
             frames_per_call=getattr(conf, "mimi_onnx_frames_per_call", 1),
         )
 
