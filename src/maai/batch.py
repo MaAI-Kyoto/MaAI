@@ -49,7 +49,7 @@ from .util import MONO_CAPABLE_MODES, resolve_encoder_type
 
 # Modes whose ``encode_audio`` swaps audio1/audio2 before the model forward
 # (the model's first channel is the user, i.e. the speaker being responded to).
-SWAP_CHANNEL_MODES = frozenset({"bc", "bc_2type", "nod", "nod_timing", "nod_para"})
+SWAP_CHANNEL_MODES = frozenset({"bc", "bc_2type", "bc_type", "nod", "nod_timing", "nod_para"})
 
 # Returned only with ``return_p_bins=True`` (same as ``Maai``).
 P_BINS_KEYS = ("p_bins", "p_bins_now", "p_bins_future")
@@ -416,6 +416,25 @@ class MaaiBatch:
             frames.append(frame)
         return frames
 
+    def interpret_bc_type(
+        self,
+        frame_result: dict,
+        *,
+        label: str | None = None,
+        top_k: int = 3,
+        timing_threshold: float = 0.5,
+    ) -> dict:
+        """Interpret a single frame dict from ``bc_type`` into semantic cluster info."""
+        target_model = None
+        for m in self.models:
+            if m.mode == "bc_type" and (label is None or m.label == label):
+                target_model = m
+                break
+        if target_model is None:
+            raise ValueError("No 'bc_type' model is loaded in this MaaiBatch instance.")
+        sub = frame_result[target_model.label] if (self._nested and target_model.label in frame_result) else frame_result
+        return target_model.vap.interpret(sub, top_k=top_k, timing_threshold=timing_threshold)
+
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
@@ -498,7 +517,8 @@ class MaaiBatch:
 
     def _empty_outputs(self, m: _BatchModel, n_items: int) -> dict:
         """Zero-frame outputs with the right keys and shapes (too-short input)."""
-        dim = self._feature_dim if m.mode == "nod_para" else m.vap.conf.dim
+        uses_raw_enc = m.mode == "nod_para" or getattr(m.vap, "projects_encoder_features_in_forward", False)
+        dim = self._feature_dim if uses_raw_enc else m.vap.conf.dim
         p = next(m.vap.parameters())
         x = torch.zeros(1, 1, dim, device=p.device, dtype=p.dtype)
         out = m.vap.forward_batch(x) if m.single_tower else m.vap.forward_batch(x, x)
@@ -578,8 +598,9 @@ class MaaiBatch:
             if e2 is not None:
                 e2 = _per_window(m.vap.encoder2.forward_specific, e2, n_frames)
         # Most models project the encoder features in encode_audio; nod_para
-        # does it inside its forward (same rule as MaaiMultiple).
-        if m.mode != "nod_para" and hasattr(m.vap, "decrease_dimension"):
+        # and bc_type project inside forward (same rule as MaaiMultiple).
+        uses_raw_enc = m.mode == "nod_para" or getattr(m.vap, "projects_encoder_features_in_forward", False)
+        if not uses_raw_enc and hasattr(m.vap, "decrease_dimension"):
             e1 = torch.relu(m.vap.decrease_dimension(e1))
             if e2 is not None:
                 e2 = torch.relu(m.vap.decrease_dimension(e2))

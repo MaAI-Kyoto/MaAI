@@ -52,6 +52,14 @@ class VapConfig:
     nod_head_mlp_hidden: int = 128
     nod_task_gpt_layers: int = 2
 
+    # --- Latent Backchannel Type (mode=bc_type) ---
+    bc_type_num_clusters: int = 8
+    bc_type_head_hidden: int = 256
+    bc_type_emb_dim: int = 48
+    bc_type_input_norm: int = 1
+    bc_type_input_dropout: float = 0.1
+    bc_type_dual_stream_head: int = 1
+
     @staticmethod
     def add_argparse_args(parser, fields_added=[]):
         """Add VapConfig attributes as command-line arguments to an argparse parser.

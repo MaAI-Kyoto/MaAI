@@ -29,6 +29,7 @@ repo_ids = {
     "vap_bc_ch": "maai-kyoto/vap_bc_ch",
     "vap_bc_tri": "maai-kyoto/vap_bc_tri",
     "vap_bc_2type_jp": "maai-kyoto/vap_bc_2type_jp",
+    "vap_bc_type_jp": "maai-kyoto/vap_bc_type_jp",
     # "vap_bc_jp_only_timing": "maai-kyoto/vap_bc_jp_only_timing",
     "vap_nod_jp": "maai-kyoto/vap_nod_jp",
     "vap_nod_para_jp": "maai-kyoto/vap_nod_para_jp",
@@ -71,6 +72,21 @@ def load_vap_tri_model(language: str = "jp", cache_dir: str = None, force_downlo
         force_download=force_download,
     )
     return torch.load(path, map_location="cpu")
+
+
+def load_bc_type_encoder_bundle(language: str = "jp", cache_dir: str = None, force_download: bool = False):
+    """Download and load the standalone BackchannelEncoder bundle from Hugging Face."""
+    key = f"vap_bc_type_{language}"
+    if key not in repo_ids:
+        raise ValueError(f"Invalid language for bc_type encoder: {language}. Supported: ['jp']")
+    filename = f"bc_type_encoder_{language}.pt"
+    path = hf_hub_download(
+        repo_id=repo_ids[key],
+        filename=filename,
+        cache_dir=cache_dir,
+        force_download=force_download,
+    )
+    return torch.load(path, map_location="cpu", weights_only=True)
 
 def _format_frame_rate(frame_rate: float) -> str:
     frame_rate = float(frame_rate)
@@ -283,6 +299,16 @@ def load_vap_model(mode: str, frame_rate: float, context_len_sec: float, languag
             supported_languages = ["jp", "en", "tri"]
             raise ValueError(f"Invalid language: {language}. Mode {mode} supports languages are: {supported_languages}")
 
+    elif mode == "bc_type":
+        if encoder_type != "mimi":
+            raise ValueError("mode='bc_type' requires model_type='normal-ver2' (Mimi 12.5Hz encoder).")
+        if language == "jp":
+            repo_id = repo_ids["vap_bc_type_jp"]
+            file_path = f"vap-bc-type{encoder_suffix}_state_dict_jp_{frame_rate_label}hz_{int(context_len_sec*1000)}msec.pt"
+        else:
+            supported_languages = ["jp"]
+            raise ValueError(f"Invalid language: {language}. Mode {mode} supports languages are: {supported_languages}")
+
     elif mode == "nod":
         
         if language == "jp":
@@ -330,7 +356,7 @@ def load_vap_model(mode: str, frame_rate: float, context_len_sec: float, languag
         )
 
     else:
-        supported_modes = ["vap", "vap_mono", "vap_mc", "vap_mc_mono", "vad", "vad_mono", "bc_det", "bc_det_mono", "bc", "bc_2type", "nod", "nod_timing", "vap_prompt", "nod_para"]
+        supported_modes = ["vap", "vap_mono", "vap_mc", "vap_mc_mono", "vad", "vad_mono", "bc_det", "bc_det_mono", "bc", "bc_2type", "bc_type", "nod", "nod_timing", "vap_prompt", "nod_para"]
         raise ValueError(f"Invalid mode: {mode}. Supported modes are: {supported_modes}")
 
     try:

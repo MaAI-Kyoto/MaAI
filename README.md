@@ -110,6 +110,7 @@ Backchannels are short listener responses such as `yeah` and `oh`, that are also
 
 - [VAP-based Backchannel Prediction Model - Timing](readme/vap_bc.md)
 - [VAP-based Backchannel Prediction Model - Timing for Two types](readme/vap_bc_2type.md)
+- [VAP-based Backchannel Prediction Model - Timing and Interpretable Latent Type](readme/vap_bc_type.md)
 
 While the models above *predict* when a backchannel should occur, the backchannel detection model *detects* whether the utterance being spoken right now is a backchannel.
 
@@ -225,6 +226,9 @@ You can find example implementations of MaAI models in the [example](example) di
     - [With 1 mic input](example/bc/bc_mic.py) 🎤
     - [With 1 mic input (normal-ver2)](example/bc/bc_mic_ver2.py) 🎤
     - [With 1 mic input](example/bc_2type/bc_2type_mic.py) 🎤
+    - [Timing + Latent Type with 1 mic input](example/bc_type/bc_type_mic.py) 🎤
+    - [Timing + Latent Type batch inference on 2 wavs](example/bc_type/bc_type_2wav.py) 🎧
+    - [Encode backchannel audio & match a voice library](example/bc_type/bc_type_encode_and_match.py) 🔊
 
 - Nodding
     - Prediction of three types of nodding 

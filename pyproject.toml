@@ -52,6 +52,9 @@ packages = ["src/maai"]
 Homepage = "https://github.com/MaAI-Kyoto/MaAI"
 
 [project.optional-dependencies]
+bc-type = [
+    "praat-parselmouth>=0.4.3",
+]
 docs = [
     "mkdocs-material",
     "mkdocstrings[python]",

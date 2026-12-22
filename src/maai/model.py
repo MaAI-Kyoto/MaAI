@@ -15,6 +15,7 @@ from .models.vad import VadGPT, VadGPT_mono
 from .models.bc_det import BcDetGPT, BcDetGPT_mono
 from .models.vap_bc import VapGPT_bc
 from .models.vap_bc_2type import VapGPT_bc_2type
+from .models.vap_bc_type import VapGPT_bc_type
 from .models.vap_nod import VapGPT_nod
 from .models.vap_nod_timing import VapGPT_nod_timing
 from .models.vap_nod_para import VapGPT_nod_para
@@ -42,6 +43,7 @@ MODEL_CLASSES = {
     "bc_det_mono": BcDetGPT_mono,
     "bc": VapGPT_bc,
     "bc_2type": VapGPT_bc_2type,
+    "bc_type": VapGPT_bc_type,
     "nod": VapGPT_nod,
     "nod_timing": VapGPT_nod_timing,
     "nod_para": VapGPT_nod_para,
@@ -77,6 +79,9 @@ def _load_vap_model(
     # which model class to build.
     nod_param_stats_from_file = None
     nod_count_thresholds_from_file = None
+    bc_type_meta_from_file = None
+    bc_encoder_params_from_file = None
+    model_config_from_file = None
     if local_model is None:
         variant, sd = resolve_and_load_model(
             mode,
@@ -95,6 +100,9 @@ def _load_vap_model(
             nod_count_thresholds_from_file = sd.get("nod_count_thresholds") or sd.get(
                 "nod_repetitions_thresholds"
             )
+            bc_type_meta_from_file = sd.get("bc_type_meta")
+            bc_encoder_params_from_file = sd.get("bc_encoder_params")
+            model_config_from_file = sd.get("model_config")
             merged_sd = {}
             merged_sd.update(sd.get("encoder_state_dict") or {})
             merged_sd.update(sd["state_dict"])
@@ -110,6 +118,9 @@ def _load_vap_model(
             nod_count_thresholds_from_file = raw.get(
                 "nod_count_thresholds"
             ) or raw.get("nod_repetitions_thresholds")
+            bc_type_meta_from_file = raw.get("bc_type_meta")
+            bc_encoder_params_from_file = raw.get("bc_encoder_params")
+            model_config_from_file = raw.get("model_config")
             if "state_dict" in raw:
                 merged_sd = {}
                 merged_sd.update(raw.get("encoder_state_dict") or {})
@@ -122,6 +133,23 @@ def _load_vap_model(
 
     if variant == "nod_para":
         conf.dropout = 0.2
+
+    if variant == "bc_type" and isinstance(model_config_from_file, dict):
+        for _src, _dst in (
+            ("dim", "dim"),
+            ("channel_layers", "channel_layers"),
+            ("cross_layers", "cross_layers"),
+            ("num_heads", "num_heads"),
+            ("dropout", "dropout"),
+            ("num_clusters", "bc_type_num_clusters"),
+            ("bc_head_hidden", "bc_type_head_hidden"),
+            ("emb_dim", "bc_type_emb_dim"),
+            ("input_norm", "bc_type_input_norm"),
+            ("input_dropout", "bc_type_input_dropout"),
+            ("dual_stream_bc_head", "bc_type_dual_stream_head"),
+        ):
+            if _src in model_config_from_file:
+                setattr(conf, _dst, model_config_from_file[_src])
 
     if variant == "vap_prompt":
         from .models.vap_prompt import VapGPT_prompt
@@ -169,6 +197,12 @@ def _load_vap_model(
                 )
         if "t_swing" in nod_count_thresholds_from_file:
             vap.nod_swing_up_threshold = float(nod_count_thresholds_from_file["t_swing"])
+
+    if variant == "bc_type":
+        if isinstance(bc_type_meta_from_file, dict):
+            vap.bc_type_meta = bc_type_meta_from_file
+        if isinstance(bc_encoder_params_from_file, dict):
+            vap.bc_encoder_params = bc_encoder_params_from_file
 
     if conf.encoder_type == "cpc" and 'encoder.downsample.1.weight' in sd:
         vap.encoder1.downsample[1].weight = nn.Parameter(sd['encoder.downsample.1.weight'])
@@ -819,6 +853,13 @@ class Maai():
                     "p_bc_react": out['p_bc_react'],
                     "p_bc_emo": out['p_bc_emo']
                 },
+                "bc_type": lambda: {
+                    "p_bc": out["p_bc"],
+                    "p_bc_detect": out["p_bc_detect"],
+                    "p_bc_type": out["p_bc_type"],
+                    "bc_type_id": out["bc_type_id"],
+                    **({"bc_emb": out["bc_emb"]} if "bc_emb" in out else {}),
+                },
                 "nod": lambda: {
                     "p_bc": out['p_bc'],
                     "p_nod_short": out['p_nod_short'],
@@ -892,6 +933,29 @@ class Maai():
             dict: The latest result containing predictions and raw audio data.
         """
         return self.result_dict_queue.get()
+
+    @property
+    def bc_type_meta(self):
+        """Semantic cluster interpretation metadata (available in ``mode='bc_type'``)."""
+        return getattr(self.vap, "bc_type_meta", None)
+
+    def describe_bc_type(self, cluster_id: int) -> dict:
+        """Return semantic & prosodic profile for a backchannel cluster (0-based)."""
+        if not hasattr(self.vap, "describe_cluster"):
+            raise ValueError(f"describe_bc_type is only supported in mode='bc_type' (current: '{self.mode}').")
+        return self.vap.describe_cluster(cluster_id)
+
+    def interpret_bc_type(
+        self,
+        result: dict,
+        *,
+        top_k: int = 3,
+        timing_threshold: float = 0.5,
+    ) -> dict:
+        """Interpret a ``get_result()`` dict into semantic backchannel descriptions."""
+        if not hasattr(self.vap, "interpret"):
+            raise ValueError(f"interpret_bc_type is only supported in mode='bc_type' (current: '{self.mode}').")
+        return self.vap.interpret(result, top_k=top_k, timing_threshold=timing_threshold)
     
     def set_prompt_ch1(self, prompt: str):
         """
@@ -953,7 +1017,7 @@ class MaaiMultiple:
     CALC_PROCESS_TIME_INTERVAL = 100
 
     # Modes whose ``encode_audio`` swaps audio1/audio2 before model forward.
-    _SWAP_MODES = {"bc", "bc_2type", "nod", "nod_timing", "nod_para"}
+    _SWAP_MODES = {"bc", "bc_2type", "bc_type", "nod", "nod_timing", "nod_para"}
 
     def __init__(
         self,
@@ -1378,9 +1442,13 @@ class MaaiMultiple:
                             e2 = sub.vap.encoder2.forward_specific(e2_shared)
 
                     # Apply each sub-model's decrease_dimension here (most models
-                    # apply it inside encode_audio). nod_para applies projections
-                    # internally inside its forward, so leave it alone.
-                    if sub.mode != "nod_para" and hasattr(sub.vap, "decrease_dimension"):
+                    # apply it inside encode_audio). nod_para and bc_type apply
+                    # their own projections internally inside forward().
+                    if (
+                        sub.mode != "nod_para"
+                        and not getattr(sub.vap, "projects_encoder_features_in_forward", False)
+                        and hasattr(sub.vap, "decrease_dimension")
+                    ):
                         e1 = torch.relu(sub.vap.decrease_dimension(e1))
                         if e2 is not None:
                             e2 = torch.relu(sub.vap.decrease_dimension(e2))
@@ -1482,6 +1550,16 @@ class MaaiMultiple:
                 "p_bc_react": out["p_bc_react"],
                 "p_bc_emo": out["p_bc_emo"],
             }
+        if mode == "bc_type":
+            d = {
+                "p_bc": out["p_bc"],
+                "p_bc_detect": out["p_bc_detect"],
+                "p_bc_type": out["p_bc_type"],
+                "bc_type_id": out["bc_type_id"],
+            }
+            if "bc_emb" in out:
+                d["bc_emb"] = out["bc_emb"]
+            return d
         if mode == "nod":
             return {
                 "p_bc": out["p_bc"],

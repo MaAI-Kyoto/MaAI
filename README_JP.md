@@ -104,6 +104,7 @@ while True:
 
 - [VAPベースの相槌予測モデル - タイミング](readme/vap_bc_JP.md)
 - [VAPベースの相槌予測モデル - 2種類のタイミング](readme/vap_bc_2type_JP.md)
+- [VAPベースの相槌予測モデル - タイミング＋解釈可能な潜在種類](readme/vap_bc_type_JP.md)
 
 上記のモデルが相槌を打つべきタイミングを*予測*するのに対し、相槌検出モデルは今まさに発話されている内容が相槌かどうかを*検出*します。
 
@@ -214,6 +215,9 @@ MaAIモデルへの入力は、`Maai`クラスインスタンスの`process`メ�
     - [1マイク入力](example/bc/bc_mic.py) 🎤
     - [1マイク入力 (normal-ver2)](example/bc/bc_mic_ver2.py) 🎤
     - [1マイク入力](example/bc_2type/bc_2type_mic.py) 🎤
+    - [タイミング＋潜在種類予測（1マイク入力）](example/bc_type/bc_type_mic.py) 🎤
+    - [タイミング＋潜在種類予測（2 WAV バッチ推論）](example/bc_type/bc_type_2wav.py) 🎧
+    - [相槌音声の潜在表現抽出・音声ライブラリ検索](example/bc_type/bc_type_encode_and_match.py) 🔊
 
 - 頷き
     - 3種類の頷き予測

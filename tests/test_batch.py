@@ -43,6 +43,7 @@ from maai.models.vad import VadGPT, VadGPT_mono  # noqa: E402
 from maai.models.vap import VapGPT  # noqa: E402
 from maai.models.vap_bc import VapGPT_bc  # noqa: E402
 from maai.models.vap_bc_2type import VapGPT_bc_2type  # noqa: E402
+from maai.models.vap_bc_type import VapGPT_bc_type  # noqa: E402
 from maai.models.vap_mono import VapGPT_mono  # noqa: E402
 from maai.models.vap_nod import VapGPT_nod  # noqa: E402
 from maai.models.vap_nod_para import VapGPT_nod_para  # noqa: E402
@@ -62,6 +63,7 @@ MODEL_CLASSES = [
     BcDetGPT_mono,
     VapGPT_bc,
     VapGPT_bc_2type,
+    VapGPT_bc_type,
     VapGPT_nod,
     VapGPT_nod_timing,
     VapGPT_nod_para,
@@ -73,6 +75,8 @@ def _random_model(cls, context_limit=6, seed=0):
     conf = VapConfig()
     conf.frame_hz = 12.5
     conf.context_limit = context_limit
+    if cls is VapGPT_bc_type:
+        conf.encoder_type = "mimi"
     model = cls(conf)
     if cls is VapGPT_nod_para:
         # nod_para projects the raw 512-d encoder features itself.
@@ -88,7 +92,11 @@ def _random_model(cls, context_limit=6, seed=0):
 
 def _inputs(model, batch, frames, seed=1):
     g = torch.Generator().manual_seed(seed)
-    dim = 512 if isinstance(model, VapGPT_nod_para) else model.conf.dim
+    dim = (
+        512
+        if (isinstance(model, VapGPT_nod_para) or getattr(model, "projects_encoder_features_in_forward", False))
+        else model.conf.dim
+    )
     xs = [torch.relu(torch.randn(batch, frames, dim, generator=g, dtype=torch.float64)) for _ in range(2)]
     return xs[:1] if getattr(model, "is_single_tower", False) else xs
 

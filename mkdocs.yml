@@ -30,6 +30,7 @@ nav:
   - Home: index.md
   - API Reference:
     - batch: api/batch.md
+    - bc_encoder: api/bc_encoder.md
     - bleed: api/bleed.md
     - encoder: api/encoder.md
     - encoder_components: api/encoder_components.md
@@ -46,6 +47,7 @@ nav:
       - vap: api/models/vap.md
       - vap_bc: api/models/vap_bc.md
       - vap_bc_2type: api/models/vap_bc_2type.md
+      - vap_bc_type: api/models/vap_bc_type.md
       - vap_mono: api/models/vap_mono.md
       - vap_nod: api/models/vap_nod.md
       - vap_nod_timing: api/models/vap_nod_timing.md

@@ -165,6 +165,11 @@ def _is_nod_para_style_repetitions(result: Dict[str, Any]) -> bool:
     return isinstance(nc, (list, tuple)) and len(nc) == 3
 
 
+def _is_bc_type_result(result: Dict[str, Any]) -> bool:
+    pt = result.get("p_bc_type")
+    return isinstance(pt, (list, tuple)) and len(pt) >= 2
+
+
 def _get_bar_for_value(key: str, value: Any, bar_length: int = 30, bar_type: str = "normal") -> tuple[str, float]:
     """キーと値に基づいて適切なバーを選択"""
     if isinstance(value, (list, tuple)):
@@ -312,6 +317,7 @@ class ConsoleBar:
             return
 
         is_nod_para = _is_nod_para_style_repetitions(result)
+        is_bc_type = _is_bc_type_result(result)
 
         if (
             render_audio
@@ -443,10 +449,31 @@ class ConsoleBar:
                 )
 
         # 各キーを動的に処理
+        skip_bc_type: set = set()
+        if is_bc_type:
+            skip_bc_type = {"p_bc", "p_bc_detect", "p_bc_type", "bc_type_id", "bc_emb"}
+            if "p_bc" in local:
+                v = float(local["p_bc"])
+                print(f"{'p_bc':15}: {_draw_bar(v, self.bar_length)} ({v:.3f})")
+            if "p_bc_detect" in local:
+                v = float(local["p_bc_detect"])
+                print(f"{'p_bc_detect':15}: {_draw_bar(v, self.bar_length)} ({v:.3f})")
+            probs = [float(x) for x in local["p_bc_type"]]
+            best_id = int(local.get("bc_type_id", int(np.argmax(probs))))
+            p_bc_val = float(local.get("p_bc", 0.0))
+            for ci, pv in enumerate(probs):
+                mark = "*" if ci == best_id else " "
+                print(f"{f'{mark}bc_type C{ci+1}':15}: {_draw_bar(pv, self.bar_length)} ({pv:.3f})")
+            best_p = probs[best_id] if 0 <= best_id < len(probs) else 0.0
+            print(
+                f"{'bc_type_pred':15}: C{best_id+1} "
+                f"(cond={best_p:.3f}, joint={p_bc_val * best_p:.3f})"
+            )
+
         for key, value in local.items():
             if key in ("t", "vad", "p_bc_det", "bin_times"):
                 continue
-            if key in skip_nod_para:
+            if key in skip_nod_para or key in skip_bc_type:
                 continue
             # 共通領域で描画済みの x1/x2 はスキップ（または render_audio=False）
             if not render_audio and key in ("x1", "x2"):
