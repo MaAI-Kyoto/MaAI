@@ -53,3 +53,5 @@ nav:
       - vap_nod_timing: api/models/vap_nod_timing.md
       - vap_nod_para: api/models/vap_nod_para.md
       - vap_prompt: api/models/vap_prompt.md
+      - vap_v3: api/models/vap_v3.md
+      - vap_teacher: api/models/vap_teacher.md

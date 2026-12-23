@@ -20,6 +20,7 @@ from .models.vap_nod import VapGPT_nod
 from .models.vap_nod_timing import VapGPT_nod_timing
 from .models.vap_nod_para import VapGPT_nod_para
 from .models.config import VapConfig
+from .models.vap_v3 import FRAME_HZ as V3_FRAME_HZ, is_v3_checkpoint, load_v3
 # from .models.vap_prompt import VapGPT_prompt
 
 # Deprecated mode names -> (unified mode, forced mc value or None, single-channel only).
@@ -75,6 +76,17 @@ def _load_vap_model(
         tuple: (model on ``device`` in eval mode, checkpoint variant name such
         as ``'vap_mc'`` or ``'vap_mc_mono'``).
     """
+    # v3 checkpoint (format "maai_v3"): the file carries its own architecture,
+    # encoder weights, frame rate (12.5 Hz) and attention window.
+    if isinstance(local_model, dict) and is_v3_checkpoint(local_model):
+        if mode != "vap":
+            raise ValueError("v3 checkpoints support mode='vap' only.")
+        if mono:
+            raise ValueError("v3 checkpoints are two-channel models; audio_ch2 is required.")
+        print("Loading v3 model:", local_model.get("name", "(unnamed)"))
+        vap = load_v3(local_model, device, cpc_model=cpc_model, conf=conf)
+        return vap, "vap_v3"
+
     # Resolve the checkpoint variant (mc / mono) first, since it decides
     # which model class to build.
     nod_param_stats_from_file = None
@@ -297,6 +309,10 @@ class Maai():
         return_p_bins: bool = False,
         inference_chunk_frames: int = 1,
         mc: bool = True,
+        size: str | None = None,
+        nemotron_onnx_precision: str | None = None,
+        nemotron_onnx_cpu_intra_threads: int | None = None,
+        nemotron_onnx_dir: str | None = None,
     ):
         """Initialize the Maai instance.
 
@@ -341,6 +357,21 @@ class Maai():
             mc (bool): Prefer the noise-robust (multi-condition) model in
                 'vap' mode. Falls back to the standard model when no mc model
                 exists for the language. Ignored by the other modes.
+            size (str | None): With ``model_type="normal-ver3"``: 'small' (CPC),
+                'medium' (Mimi), 'medium+' (Mimi + Nemotron) or 'large' (the
+                teacher; GPU). v3 models run at 12.5 Hz with a 30 s context
+                (``frame_rate`` and ``context_len_sec`` are ignored). Their
+                Mimi encoder (medium, medium+) uses the ``mimi_onnx_*``
+                settings above with the all-layer FP32 graph.
+            nemotron_onnx_precision (str | None): v3 medium+ only, like
+                ``mimi_onnx_precision``: 'nb8' (8-bit weight products, about
+                2x faster; CPU only, the default on CPU), 'fp32' (the default
+                on CUDA, where it runs on the GPU), or 'torch' (PyTorch; slow).
+            nemotron_onnx_cpu_intra_threads (int | None): v3 medium+ only:
+                ONNX CPU intra-op threads of the Nemotron graph (default 4).
+            nemotron_onnx_dir (str | None): v3 medium+ only: a local copy of
+                the Nemotron model folder (``ring_*.onnx``, ``ring_state.pt``)
+                instead of downloading it.
         """
 
         if mode in DEPRECATED_MODE_ALIASES:
@@ -359,6 +390,31 @@ class Maai():
                 hint += " with audio_ch2 omitted"
             print(f"[Warning] mode='{mode}' is deprecated; use {hint} instead.")
             mode = new_mode
+
+        # model_type="normal-ver3": the checkpoint for (lang, size, mc) from the vap_<lang> repository.
+        if model_type == "normal-ver3":
+            if mode != "vap":
+                raise ValueError("model_type='normal-ver3' supports mode='vap' only.")
+            if local_model is None:
+                if size is None:
+                    raise ValueError("model_type='normal-ver3' needs size= ('small', 'medium', 'medium+' or 'large').")
+                from .util import download_v3_model
+
+                local_model = download_v3_model(lang, size, mc=mc, cache_dir=cache_dir, force_download=force_download)
+            model_type = "normal"  # the v3 file carries its own encoders; the v2 encoder settings are unused
+
+        # A v3 checkpoint (format "maai_v3") fixes the frame rate (12.5 Hz) and the
+        # context (its attention window), so they override the arguments.
+        if local_model is not None and not isinstance(local_model, dict):
+            try:
+                _raw = torch.load(local_model, map_location="cpu", weights_only=True)
+            except Exception:
+                _raw = None  # not a plain tensor file; the regular loader handles it
+            if is_v3_checkpoint(_raw):
+                local_model = _raw
+        if isinstance(local_model, dict) and is_v3_checkpoint(local_model):
+            frame_rate = V3_FRAME_HZ
+            context_len_sec = int(local_model["config"].get("window", 375)) / V3_FRAME_HZ
 
         if audio_ch2 is None:
             if mode not in MONO_CAPABLE_MODES:
@@ -409,6 +465,15 @@ class Maai():
         if cache_dir is not None:
             conf.mimi_onnx_hf_cache_dir = cache_dir
         conf.mimi_onnx_hf_force_download = bool(force_download)
+        if nemotron_onnx_precision is not None:
+            nprec = str(nemotron_onnx_precision).strip().lower()
+            if device.startswith("cuda") and nprec == "nb8":
+                raise ValueError("nemotron_onnx_precision='nb8' is not supported with CUDA. Use 'fp32' on CUDA.")
+            conf.nemotron_onnx_precision = nprec
+        if nemotron_onnx_cpu_intra_threads is not None:
+            conf.nemotron_onnx_cpu_intra_threads = int(nemotron_onnx_cpu_intra_threads)
+        if nemotron_onnx_dir:
+            conf.nemotron_onnx_dir = str(nemotron_onnx_dir)
 
         # # Middle size model
         # if "middle" in lang:
@@ -997,8 +1062,11 @@ class MaaiMultiple:
 
     All sub-models must share the same encoder configuration:
     ``model_type``, ``frame_rate``, ``context_len_sec``, ``device``,
-    ``inference_chunk_frames`` and the ``mimi_*`` parameters. Per-model
-    differences allowed in ``configs`` are
+    ``inference_chunk_frames`` and the ``mimi_*`` parameters. v3 models
+    (``"model_type": "normal-ver3"`` with ``"size"``, or a v3 ``local_model``) can be
+    listed too: they keep their own encoders (no sharing) and run at 12.5 Hz,
+    so they combine with the other 12.5 Hz models (``model_type="normal-ver2"``).
+    Per-model differences allowed in ``configs`` are
     ``mode``, ``lang``, ``mc``, ``local_model``, ``return_p_bins`` and an
     optional ``label`` used as the result key.
 
@@ -1047,6 +1115,9 @@ class MaaiMultiple:
         force_download: bool = False,
         use_kv_cache: bool = True,
         inference_chunk_frames: int = 1,
+        nemotron_onnx_precision: str | None = None,
+        nemotron_onnx_cpu_intra_threads: int | None = None,
+        nemotron_onnx_dir: str | None = None,
     ):
         if not configs:
             raise ValueError("MaaiMultiple requires at least one model config.")
@@ -1082,6 +1153,9 @@ class MaaiMultiple:
             mimi_onnx_cpu_intra_threads=mimi_onnx_cpu_intra_threads,
             mimi_onnx_cpu_inter_threads=mimi_onnx_cpu_inter_threads,
             mimi_onnx_allow_spinning=mimi_onnx_allow_spinning,
+            nemotron_onnx_precision=nemotron_onnx_precision,
+            nemotron_onnx_cpu_intra_threads=nemotron_onnx_cpu_intra_threads,
+            nemotron_onnx_dir=nemotron_onnx_dir,
             cache_dir=cache_dir,
             force_download=force_download,
             use_kv_cache=use_kv_cache,
@@ -1107,26 +1181,40 @@ class MaaiMultiple:
                 mc=cfg.get("mc", True),
                 local_model=cfg.get("local_model"),
                 return_p_bins=cfg.get("return_p_bins", False),
-                **shared_kwargs,
+                size=cfg.get("size"),
+                **(shared_kwargs | {"model_type": cfg.get("model_type", model_type)}),
             )
             self.sub_maais.append(sub)
 
         primary = self.sub_maais[0]
+
+        # v3 sub-models run their own encoders on the raw audio; the others
+        # share one encoder. All must use the same frame (hop and overlap).
+        self._v3_subs = [sub for sub in self.sub_maais if sub.variant == "vap_v3"]
+        shared_subs = [sub for sub in self.sub_maais if sub.variant != "vap_v3"]
+        for sub in self.sub_maais[1:]:
+            if (sub.audio_samples_per_frame, sub.frame_contxt_padding) != (
+                primary.audio_samples_per_frame, primary.frame_contxt_padding
+            ):
+                raise ValueError(
+                    "All sub-models must use the same frame. v3 models run at 12.5 Hz; "
+                    "combine them with 12.5 Hz models only (model_type='normal-ver2')."
+                )
 
         # Single-channel sub-models have no encoder2 and take one stream in
         # forward().  Channel 2 only has to be encoded when at least one
         # sub-model actually reads it, and the shared encoder must come from a
         # sub-model that owns both.
         self._needs_ch2 = any(
-            not getattr(sub.vap, "is_single_tower", False) for sub in self.sub_maais
+            not getattr(sub.vap, "is_single_tower", False) for sub in shared_subs
         )
         self._encoder_owner = next(
             (
                 sub
-                for sub in self.sub_maais
+                for sub in shared_subs
                 if not getattr(sub.vap, "is_single_tower", False)
             ),
-            primary,
+            shared_subs[0] if shared_subs else None,
         )
 
         # Mic configuration. Each Maai sub-instance subscribes a queue from
@@ -1143,19 +1231,20 @@ class MaaiMultiple:
 
         # Shared frame parameters (validated via primary; all sub-Maais use
         # the same encoder configuration so these match across instances).
+        owner = self._encoder_owner or primary
         self.device = primary.device
-        self.encoder_type = primary.encoder_type
-        self._use_mimi_onnx = primary._use_mimi_onnx
-        self.frame_rate = float(frame_rate)
-        self.audio_contenxt_lim_sec = context_len_sec
-        self.audio_context_len = primary.audio_context_len
+        self.encoder_type = owner.encoder_type
+        self._use_mimi_onnx = owner._use_mimi_onnx
+        self.frame_rate = float(owner.frame_rate)
+        self.audio_contenxt_lim_sec = owner.audio_contenxt_lim_sec
+        self.audio_context_len = owner.audio_context_len
         self.sampling_rate = primary.sampling_rate
         self.frame_contxt_padding = primary.frame_contxt_padding
         self.audio_frame_size = primary.audio_frame_size
         self.audio_samples_per_frame = primary.audio_samples_per_frame
         self.use_kv_cache = bool(use_kv_cache)
         self.inference_chunk_frames = inference_chunk_frames
-        if self.inference_chunk_frames > 1 and self.encoder_type != "mimi":
+        if self.inference_chunk_frames > 1 and self._encoder_owner is not None and self.encoder_type != "mimi":
             raise ValueError(
                 "inference_chunk_frames > 1 currently supports the Mimi encoder only."
             )
@@ -1212,14 +1301,16 @@ class MaaiMultiple:
         self.eA_full = []
         self.eB_full = []
         self._skip_first_encoder_output = bool(
-            self.encoder_type == "mimi" and self._use_mimi_onnx
+            self._encoder_owner is not None and self.encoder_type == "mimi" and self._use_mimi_onnx
         )
 
-        shared_vap = self._encoder_owner.vap
-        for encoder_name in ["encoder1", "encoder2"]:
-            encoder = getattr(shared_vap, encoder_name, None)
-            if encoder is not None and hasattr(encoder, "reset_streaming_state"):
-                encoder.reset_streaming_state()
+        owners = [self._encoder_owner.vap] if self._encoder_owner is not None else []
+        owners += [sub.vap for sub in self._v3_subs]  # v3: their own encoders
+        for vap in owners:
+            for encoder_name in ["encoder1", "encoder2"]:
+                encoder = getattr(vap, encoder_name, None)
+                if encoder is not None and hasattr(encoder, "reset_streaming_state"):
+                    encoder.reset_streaming_state()
 
         for sub in self.sub_maais:
             sub.vap_cache = None
@@ -1336,6 +1427,10 @@ class MaaiMultiple:
 
             # Shared encoding step. We extract the shared features (before model-specific downsample)
             # using the primary model's encoder. The state/KV cache is maintained here.
+            # (v3 sub-models encode the raw audio themselves in _step_v3.)
+            if self._encoder_owner is None:
+                self._emit(x1_dist, x2_dist, x1_t, x2_t, None, None, None, None, time_start)
+                return
             shared_vap = self._encoder_owner.vap
             eB_shared = None
             input_num_samples_B = None
@@ -1361,6 +1456,9 @@ class MaaiMultiple:
             # like Maai.process does.
             if self._skip_first_encoder_output:
                 self._skip_first_encoder_output = False
+                # v3 sub-models still take this frame (their encoders keep their state), without a result.
+                for sub in self._v3_subs:
+                    self._step_v3(sub, x1_t, x2_t)
                 self.process_time_abs = time.time()
                 self._trim_audio_buffers()
                 return
@@ -1399,6 +1497,19 @@ class MaaiMultiple:
                     f"{shapes}, expected={self.inference_chunk_frames}."
                 )
 
+            self._emit(x1_dist, x2_dist, x1_t, x2_t, eA_in, eB_in, input_num_samples_A, input_num_samples_B, time_start)
+
+    def _step_v3(self, sub: "Maai", x1_t: torch.Tensor, x2_t: torch.Tensor) -> dict:
+        """One frame of a v3 sub-model: its own encoders on the raw audio, then the trunk with its KV cache."""
+        with torch.inference_mode():
+            e1, e2 = sub.vap.encode_audio(x1_t, x2_t)
+            out, sub.vap_cache = sub.vap.forward(e1, e2, cache=sub.vap_cache)
+            sub.vap_cache = self._trim_kv_cache(sub.vap_cache, sub.audio_context_len)
+            return self._extract_outputs(sub.mode, out, sub.return_p_bins)
+
+    def _emit(self, x1_dist, x2_dist, x1_t, x2_t, eA_in, eB_in, input_num_samples_A, input_num_samples_B, time_start):
+        """Run every sub-model on this frame and queue the combined result."""
+        with torch.inference_mode():
             if self.inference_chunk_frames > 1:
                 # One combined result per process() call, representing only
                 # the newest frame -- same convention as Maai.process().
@@ -1415,6 +1526,8 @@ class MaaiMultiple:
             }
 
             def _run_sub(label: str, sub: "Maai") -> tuple[str, dict]:
+                if sub.variant == "vap_v3":
+                    return label, self._step_v3(sub, x1_t, x2_t)
                 # inference_mode is thread-local, so re-enter it in workers.
                 with torch.inference_mode():
                     # Reproduce the per-mode swap that lives in each model's

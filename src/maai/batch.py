@@ -45,6 +45,7 @@ import torch.nn as nn
 from .encoder import EncoderMimi
 from .model import DEPRECATED_MODE_ALIASES, _load_vap_model
 from .models.config import VapConfig
+from .models.vap_v3 import SAMPLES_PER_STEP as V3_SAMPLES_PER_STEP, is_v3_checkpoint, load_v3
 from .util import MONO_CAPABLE_MODES, resolve_encoder_type
 
 # Modes whose ``encode_audio`` swaps audio1/audio2 before the model forward
@@ -143,6 +144,7 @@ class MaaiBatch:
         mono: bool = False,
         mc: bool = True,
         local_model: str | None = None,
+        size: str | None = None,
         return_p_bins: bool = False,
         cpc_model: str = os.path.expanduser("~/.cache/cpc/60k_epoch4-d0f474de.pt"),
         mimi_model_name: str = "kyutai/mimi",
@@ -153,6 +155,7 @@ class MaaiBatch:
         fold_context_frames: int | None = None,
         fold_step_frames: int | None = None,
         drop_first_frame: bool | None = None,
+        nemotron_onnx_dir: str | None = None,
     ):
         """Load the model(s) and the shared audio encoder.
 
@@ -176,6 +179,16 @@ class MaaiBatch:
                 ``MaaiInput.Zero()`` in ``Maai`` / ``MaaiMultiple``.
             mc (bool): Prefer the noise-robust 'vap' model (default for configs).
             local_model (str | None): Local checkpoint for ``mode``.
+            size (str | None): With ``model_type="normal-ver3"``: 'small', 'medium',
+                'medium+' or 'large' (see :class:`maai.Maai`). v3 models take
+                two channels and run their own encoders over the whole
+                recording in PyTorch (Mimi from ``transformers``, Nemotron
+                weights from the Hugging Face Hub), with the values of their
+                stream (float32). In ``configs``, give ``"model_type": "normal-ver3"``
+                and ``"size"`` (or a v3 ``local_model``); they can be combined
+                with the Mimi models (12.5 Hz), whose first-frame drop then
+                applies to the v3 results as well so that all share
+                ``time_sec``.
             return_p_bins (bool): Also return ``p_bins`` / ``p_bins_now`` /
                 ``p_bins_future`` for 'vap' (default for configs).
             cpc_model (str): Path of the pretrained CPC weights (CPC only).
@@ -196,11 +209,42 @@ class MaaiBatch:
                 several context lengths of input, as with the realtime KV cache.)
             fold_step_frames (int | None): New frames per window. Default:
                 twice the context length.
+            nemotron_onnx_dir (str | None): v3 medium+ only: a local copy of
+                the Nemotron model folder (its ``ring_state.pt`` is used).
             drop_first_frame (bool | None): Drop the first encoder output like
                 the realtime ONNX Mimi encoder does. Default: True for Mimi
                 (set False to match ``Maai(..., use_mimi_onnx=False)``) and
                 False for CPC, whose realtime path does not drop it.
         """
+        # v3 models (students "maai_v3" and the teacher "maai_v3_teacher") carry their own encoders and run
+        # through the model's process_batch (see _process_group).
+        self._v3_models: list = []  # (label, model, return_p_bins)
+        try:
+            self.device = str(torch.device(device))
+        except RuntimeError as exc:
+            raise ValueError("Device must be a valid torch device string such as 'cpu', 'cuda', or 'cuda:0'.") from exc
+        v3_kw = dict(cpc_model=cpc_model, cache_dir=cache_dir, force_download=force_download, nemotron_onnx_dir=nemotron_onnx_dir)
+        if configs is None and mode is not None and (model_type == "normal-ver3" or self._load_v3_checkpoint(local_model) is not None):
+            cfg = {"mode": mode, "lang": lang, "mc": mc, "size": size, "local_model": local_model, "label": "vap",
+                   "return_p_bins": return_p_bins, "model_type": "normal-ver3"}
+            if mono:
+                raise ValueError("v3 models are two-channel models; mono=True is not supported.")
+            self._v3_models.append(self._load_v3_entry(cfg, mc, return_p_bins, **v3_kw))
+            self._v3_only(nested=False, batch_size=batch_size)
+            return
+        if configs is not None:
+            v3_cfgs = [c for c in configs if c.get("model_type") == "normal-ver3" or self._load_v3_checkpoint(c.get("local_model")) is not None]
+            if v3_cfgs and mono:
+                raise ValueError("v3 models are two-channel models; mono=True is not supported.")
+            labels = [c.get("label", c.get("mode")) for c in configs]
+            if len(set(labels)) != len(labels):
+                raise ValueError("Duplicate label. Provide a unique 'label' field in each config.")
+            for c in v3_cfgs:
+                self._v3_models.append(self._load_v3_entry(c, mc, return_p_bins, **v3_kw))
+            configs = [c for c in configs if not any(c is v for v in v3_cfgs)]
+            if not configs:
+                self._v3_only(nested=True, batch_size=batch_size)
+                return
         if (mode is None) == (configs is None):
             raise ValueError("Give either `mode` and `lang`, or `configs`.")
         if mode is not None:
@@ -225,10 +269,6 @@ class MaaiBatch:
         if self.encoder_type not in DEFAULT_FRAME_RATE:
             raise NotImplementedError(f"MaaiBatch does not support encoder_type '{self.encoder_type}'.")
 
-        try:
-            self.device = str(torch.device(device))
-        except RuntimeError as exc:
-            raise ValueError("Device must be a valid torch device string such as 'cpu', 'cuda', or 'cuda:0'.") from exc
         if not (self.device == "cpu" or self.device.startswith("cuda")):
             raise ValueError("Device must be 'cpu', 'cuda', or 'cuda:N'.")
 
@@ -337,6 +377,8 @@ class MaaiBatch:
         # Channel 2 is encoded only when a model reads it (in mono mode it is
         # silence, as with MaaiInput.Zero).
         self._needs_ch2 = any(not m.single_tower for m in self.models)
+        if self._v3_models and self.samples_per_frame != V3_SAMPLES_PER_STEP:
+            raise ValueError("v3 models run at 12.5 Hz; combine them with 12.5 Hz models only (model_type='normal-ver2').")
 
     def _make_conf(self, mimi_model_name: str) -> VapConfig:
         conf = VapConfig()
@@ -467,7 +509,84 @@ class MaaiBatch:
             raise ValueError(f"Expected a 1-D 16 kHz mono waveform, got shape {x.shape}.")
         return x
 
+    def _v3_only(self, nested: bool, batch_size: int):
+        """Attributes when every model is a v3 model (no shared encoder)."""
+        self._nested = nested
+        self.models = []
+        self.mono = False
+        self.batch_size = int(batch_size)
+        self.frame_rate = 12.5
+        self.samples_per_frame = V3_SAMPLES_PER_STEP
+        self.drop_first_frame = False
+
+    def _load_v3_entry(self, cfg: dict, mc: bool, return_p_bins: bool, cpc_model, cache_dir, force_download, nemotron_onnx_dir):
+        """(label, model, return_p_bins) for one v3 config (``model_type="normal-ver3"`` + ``size``, or a v3 ``local_model``)."""
+        import types
+
+        if cfg.get("mode", "vap") != "vap":
+            raise ValueError("v3 models support mode='vap' only.")
+        obj = self._load_v3_checkpoint(cfg.get("local_model"))
+        if obj is None:
+            if cfg.get("size") is None or cfg.get("lang") is None:
+                raise ValueError("A v3 config needs 'lang' and 'size' ('small', 'medium', 'medium+' or 'large'), or a v3 'local_model'.")
+            from .util import download_v3_model
+
+            path = download_v3_model(cfg["lang"], cfg["size"], mc=cfg.get("mc", mc), cache_dir=cache_dir, force_download=force_download)
+            obj = self._load_v3_checkpoint(path)
+        conf = types.SimpleNamespace(mimi_onnx_hf_cache_dir=cache_dir, mimi_onnx_hf_force_download=force_download,
+                                     nemotron_onnx_dir=nemotron_onnx_dir)
+        model = load_v3(obj, self.device, cpc_model=cpc_model, conf=conf, streaming=False)
+        return cfg.get("label", cfg.get("mode", "vap")), model, bool(cfg.get("return_p_bins", return_p_bins))
+
+    @staticmethod
+    def _load_v3_checkpoint(local_model):
+        """The checkpoint dict if ``local_model`` (a dict or a path) is a v3 student / teacher checkpoint, else None."""
+        if isinstance(local_model, dict):
+            return local_model if is_v3_checkpoint(local_model) else None
+        if isinstance(local_model, (str, os.PathLike)) and os.path.isfile(local_model):
+            try:
+                obj = torch.load(local_model, map_location="cpu", weights_only=True)
+            except Exception:  # noqa: BLE001  (older checkpoints are not plain tensors; handled by _load_vap_model)
+                return None
+            return obj if is_v3_checkpoint(obj) else None
+        return None
+
+    def _run_v3(self, pairs: list, results: list | None) -> list:
+        """v3 models: the model's whole-recording pass. Step ``t`` has seen the input up to sample ``1280 (t + 1)``
+        (the models with Mimi or Nemotron delay their input by 5 ms inside). With Mimi models in the same batch, the
+        v3 results drop the same first frame so that ``end_sample`` / ``time_sec`` are shared."""
+        hop = V3_SAMPLES_PER_STEP
+        off = 1 if (self.models and self.drop_first_frame) else 0
+        n_frames = [max(len(a), 0 if b is None else len(b)) // hop for a, b in pairs]
+        if results is None:
+            results = []
+            for k in n_frames:
+                end_sample = (np.arange(max(0, k - off), dtype=np.int64) + 1 + off) * hop
+                results.append({"end_sample": end_sample, "time_sec": end_sample / float(self.SAMPLE_RATE)})
+        k_max = max(n_frames)
+        n = len(pairs)
+        w1 = np.zeros((n, k_max * hop), dtype=np.float32)
+        w2 = np.zeros((n, k_max * hop), dtype=np.float32)
+        for i, (a, b) in enumerate(pairs):
+            w1[i, : min(len(a), k_max * hop)] = a[: k_max * hop]
+            w2[i, : min(len(b), k_max * hop)] = b[: k_max * hop]
+        for label, model, rpb in self._v3_models:
+            out = model.process_batch(torch.from_numpy(w1).to(self.device), torch.from_numpy(w2).to(self.device))
+            out = {k: v.float().cpu().numpy() for k, v in out.items()}
+            for i, k in enumerate(n_frames):
+                sub = {key: val[i, off:k].copy() for key, val in out.items() if rpb or key not in P_BINS_KEYS}
+                if self._nested:
+                    results[i][label] = sub
+                else:
+                    results[i].update(sub)
+        return results
+
     def _process_group(self, pairs: list) -> list:
+        v3 = getattr(self, "_v3_models", None)
+        results = self._process_group_shared(pairs) if self.models else None
+        return self._run_v3(pairs, results) if v3 else results
+
+    def _process_group_shared(self, pairs: list) -> list:
         hop = self.samples_per_frame
         off = 1 if self.drop_first_frame else 0
         n_frames = [max(len(a), 0 if b is None else len(b)) // hop for a, b in pairs]

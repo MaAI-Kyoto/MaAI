@@ -47,10 +47,41 @@ repo_ids = {
 
 # Streaming Mimi ONNX weights (same hub pattern as VAP checkpoints).
 CONTINUOUS_MIMI_ONNX_REPO_ID = "maai-kyoto/continuous-mimi-onnx"
+# v3: the encoders are not in the v3 checkpoints. Mimi (all layers, both channels per call) is an ONNX graph in
+# CONTINUOUS_MIMI_ONNX_REPO_ID (variant "alllayers-b2"); Nemotron (one 80 ms step with ring-buffer caches, fp32 and 8-bit) and its constant
+# start state are in NEMOTRON_ONNX_REPO_ID; CPC comes from its original release (encoder_components.load_CPC).
+NEMOTRON_ONNX_REPO_ID = "maai-kyoto/nemotron-streaming-onnx"
+# size -> file tag of the v3 checkpoints ("vap_v3_<tag>[_mc]_<lang>.pt" in the vap_<lang> repositories)
+V3_SIZE_TAGS = {"small": "small", "medium": "medium", "medium+": "mediump", "mediump": "mediump", "large": "large"}
+
+
+def download_v3_model(lang: str, size: str, mc: bool = True, cache_dir: str | None = None, force_download: bool = False) -> str:
+    """Path of the v3 checkpoint for ``lang`` ('jp', 'jp_kyoto', 'en', ...) and ``size`` ('small', 'medium',
+    'medium+', 'large'). With ``mc`` the noise-robust version is used when there is one (the teacher, 'large',
+    has none)."""
+    if size not in V3_SIZE_TAGS:
+        raise ValueError(f"Unsupported v3 size: {size!r}. Use one of {sorted(set(V3_SIZE_TAGS) - {'mediump'})}.")
+    key = f"vap_{lang}"
+    if key not in repo_ids:
+        raise ValueError(f"No v3 models for lang={lang!r}.")
+    tag = V3_SIZE_TAGS[size]
+    names = ([f"vap_v3_{tag}_mc_{lang}.pt"] if mc and tag != "large" else []) + [f"vap_v3_{tag}_{lang}.pt"]
+    from huggingface_hub.errors import EntryNotFoundError
+
+    for i, name in enumerate(names):
+        try:
+            return hf_hub_download(repo_id=repo_ids[key], filename=name, cache_dir=cache_dir, force_download=force_download)
+        except EntryNotFoundError:
+            if i == len(names) - 1:
+                raise
+            print(f"[Info] {name} is not available; using the version without mc.")
+    raise RuntimeError("unreachable")
 # Fine-tuned Mimi ONNX files on the hub whose names do not follow
 # continuous_mimi_{variant}_{precision}.onnx: (variant, precision, frames_per_call) -> (onnx, json)
 CONTINUOUS_MIMI_ONNX_VARIANT_FILES = {
     ("ft-zoom-tri", "fp32", 1): ("continuous_mimi_fp32_ckpt_fixed.onnx", "continuous_mimi_fp32_ckpt_fixed.onnx.json"),
+    # v3 models: every layer (SEANet output + 8 transformer layers), both channels in one call
+    ("alllayers-b2", "fp32", 1): ("continuous_mimi_alllayers_b2_fp32.onnx", "continuous_mimi_alllayers_b2_fp32.json"),
 }
 
 # Experimental three-party VAP (MaaiTri). Not to be confused with "vap_tri",

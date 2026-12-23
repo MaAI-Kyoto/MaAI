@@ -83,6 +83,7 @@ while True:
 
 - `"normal"`: the existing default model variant used in previous releases
 - `"normal-ver2"`: a new model variant that uses the Mimi encoder
+- `"normal-ver3"`: the v3 turn-taking models in four sizes (`size="small"`, `"medium"`, `"medium+"`, `"large"`); see [VAP Models v3](readme/vap_v3.md)
 
 <br>
 
@@ -96,6 +97,7 @@ Currently available models can be found in [our HuggingFace repository](https://
 The turn-taking model uses the original VAP as is and predicts which participant will speak in the next moment.
 
 - [VAP Model](readme/vap.md) (noise-robust and single-channel variants are selected automatically)
+- [VAP Models v3](readme/vap_v3.md) (`model_type="normal-ver3"`; four sizes from CPU real time to a GPU speech-LLM model, streaming and batch)
 - [Three-Party VAP Model (`MaaiTri`)](readme/vap_tri.md) — 🚧 **Under development.** Prediction quality has not been fully evaluated, and the API, model and file names may change without notice.
 
 ### Voice Activity Detection
@@ -353,6 +355,11 @@ For the trained models, please follow the license described in the README of eac
 When you use `model_type="normal-ver2"`, MaAI uses the Mimi encoder.
 Mimi is available at https://huggingface.co/kyutai/mimi and is licensed under CC BY 4.0.
 MaAI uses Mimi as an encoder without modifying Mimi itself, and combines it with a separate downstream model.
+
+When you use `model_type="normal-ver3"`, the encoders are downloaded from their sources and follow their licenses:
+Mimi (CC BY 4.0), Nemotron (`nvidia/nemotron-3.5-asr-streaming-0.6b`: OpenMDW-1.1;
+`nvidia/nemotron-speech-streaming-en-0.6b`: NVIDIA Open Model License) and, for `size="large"`,
+Voxtral Mini 4B Realtime (Apache 2.0). See [VAP Models v3](readme/vap_v3.md#files).
 
 The pre-trained CPC model is from the original CPC project and please follow its specific license.
 Refer to the original repository at https://github.com/facebookresearch/CPC_audio for more details.
