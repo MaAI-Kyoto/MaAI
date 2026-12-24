@@ -41,7 +41,9 @@ https://github.com/user-attachments/assets/a18d1ed7-d56e-4e68-8f55-182056f1d23d
 
 ## 🆕 Update
 
-- `mode="vap"` now selects the noise-robust (`mc=True`, default) and single-channel (when `audio_ch2` is omitted) [VAP models](readme/vap.md) automatically; `vap_mc`, `vap_mono` and `vap_mc_mono` are deprecated
+- [Backchannel prediction model (timing + interpretable latent type)](readme/vap_bc_type.md) (`mode="bc_type"`) with v3 encoder support (`model_type="ver3"`, `size="small"`, `"medium"`, `"medium+"`) and `BackchannelEncoder` / `BackchannelLibrary` is now available (December 24th, 2026)
+- [Turn-taking (VAP) models v3](readme/vap_v3.md) (`model_type="ver3"`, four sizes from CPU real-time `small` / `medium` / `medium+` to GPU speech-LLM `large`) are now available (December 24th, 2026)
+- `mode="vap"` now selects the noise-robust (`mc=True`, default) and single-channel (when `audio_ch2` is omitted) [VAP models](readme/vap.md) automatically; `vap_mc`, `vap_mono` and `vap_mc_mono` are deprecated (October 1st, 2026)
 - [Single-channel turn-taking (VAP) model](readme/vap.md), trained specifically for single-channel input, is now available (August 30th, 2026)
 - [Voice Activity Detection (VAD) model](readme/vad.md) with cross-channel attention (single-channel version also available) is now available (August 9th, 2026)
 - We released a new version of MaAI (version 0.2.0) with a significant performance improvement (April 17th, 2026)

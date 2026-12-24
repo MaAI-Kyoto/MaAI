@@ -35,7 +35,9 @@ https://github.com/user-attachments/assets/a18d1ed7-d56e-4e68-8f55-182056f1d23d
 
 ## 🆕 新着情報
 
-- `mode="vap"` で、ノイズロバスト版（`mc=True`、デフォルト）と1チャンネル版（`audio_ch2` 省略時）の[VAPモデル](readme/vap_JP.md)が自動で選択されるようになりました。`vap_mc`・`vap_mono`・`vap_mc_mono` は非推奨です
+- [相槌予測モデル（タイミング＋解釈可能な潜在種類）](readme/vap_bc_type_JP.md)（`mode="bc_type"`）を v3 エンコーダ対応（`model_type="ver3"`, `size="small"` / `"medium"` / `"medium+"`）および `BackchannelEncoder` / `BackchannelLibrary` とあわせて公開しました（2026年12月24日）
+- [ターンテイキング（VAP）モデル v3](readme/vap_v3_JP.md)（`model_type="ver3"`、CPU リアルタイム動作の `small` / `medium` / `medium+` から GPU 音声 LLM の `large` まで 4 サイズ）を公開しました（2026年12月24日）
+- `mode="vap"` で、ノイズロバスト版（`mc=True`、デフォルト）と1チャンネル版（`audio_ch2` 省略時）の[VAPモデル](readme/vap_JP.md)が自動で選択されるようになりました。`vap_mc`・`vap_mono`・`vap_mc_mono` は非推奨です（2026年10月1日）
 - [1チャンネル入力専用に学習したターンテイキング（VAP）モデルを公開しました](readme/vap_JP.md)（2026年8月30日）
 - [チャンネル間アテンションを用いた音声区間検出（VAD）モデルを公開しました（1チャンネル版もあり）](readme/vad_JP.md)（2026年8月9日）
 - MaAIの新バージョン（0.2.0）をリリースしました！大幅な性能改善を実現しています（2026年4月17日）
