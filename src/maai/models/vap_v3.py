@@ -51,15 +51,23 @@ from ..modules import GPT, GPTStereo, TransformerLayer, TransformerStereoLayer
 from ..objective import ObjectiveVAP
 
 V3_FORMAT = "maai_v3"
+V3_BC_TYPE_FORMAT = "maai_v3_bc_type"
 FRAME_HZ = 12.5
 SAMPLES_PER_STEP = 1280  # 16 kHz samples per 12.5 Hz step
 
 
-V3_FORMATS = (V3_FORMAT, "maai_v3_teacher")  # students (this module) and the teacher (vap_teacher.py)
+V3_FORMATS = (V3_FORMAT, "maai_v3_teacher", V3_BC_TYPE_FORMAT)  # students, teacher, and v3 bc_type
 
 
 def is_v3_checkpoint(obj) -> bool:
     return isinstance(obj, dict) and obj.get("format") in V3_FORMATS
+
+
+def v3_checkpoint_mode(obj) -> str:
+    """Return the MaAI mode handled by a v3 checkpoint dict (``'vap'`` or ``'bc_type'``)."""
+    if isinstance(obj, dict) and obj.get("format") == V3_BC_TYPE_FORMAT:
+        return "bc_type"
+    return "vap"
 
 
 NEMOTRON_ONNX_PRECISIONS = ("nb8", "fp32", "torch")
@@ -1277,11 +1285,22 @@ class _StreamGroup(nn.Module):
 
 
 def load_v3(obj: dict, device: str = "cpu", cpc_model: Optional[str] = None, conf=None, streaming: bool = True) -> nn.Module:
-    """Build a :class:`VapV3` (or the teacher, :class:`maai.models.vap_teacher.VapTeacher`) from a loaded checkpoint dict."""
+    """Build a :class:`VapV3`, :class:`maai.models.vap_teacher.VapTeacher`, or
+    :class:`maai.models.vap_bc_type.VapBCTypeV3` from a loaded checkpoint dict."""
     if obj.get("format") == "maai_v3_teacher":
         from .vap_teacher import load_teacher
 
         return load_teacher(obj, device)
+    if obj.get("format") == V3_BC_TYPE_FORMAT:
+        from .vap_bc_type import VapBCTypeV3
+
+        model = VapBCTypeV3(obj["config"], obj.get("assets"), runtime_options(conf, device, streaming))
+        model.load_v3_state_dict(obj["state_dict"], cpc_model=cpc_model)
+        if isinstance(obj.get("bc_type_meta"), dict):
+            model.bc_type_meta = obj["bc_type_meta"]
+        if isinstance(obj.get("bc_encoder_params"), dict):
+            model.bc_encoder_params = obj["bc_encoder_params"]
+        return model.to(device).eval()
     model = VapV3(obj["config"], obj.get("assets"), runtime_options(conf, device, streaming))
     model.load_v3_state_dict(obj["state_dict"], cpc_model=cpc_model)
     return model.to(device).eval()

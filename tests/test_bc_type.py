@@ -398,6 +398,157 @@ def test_real_model_e2e_realtime_vs_batch_and_multiple():
         assert d_onnx_bc < 5e-2 and d_onnx_cl < 5e-2
 
 
+def _tiny_v3_bc_type(seed: int = 0, window: int = 20) -> dict:
+    """Build a small random v3 bc_type checkpoint (CPC12) with no external files."""
+    from maai.models.vap_bc_type import VapBCTypeV3
+
+    torch.manual_seed(seed)
+    config = {
+        "encoders": ["cpc12"],
+        "dim": 32,
+        "heads": 2,
+        "ch_layers": 1,
+        "cross_layers": 1,
+        "cross_norm": True,
+        "dff_k": 3,
+        "vap_bins": [0.24, 0.48, 0.72, 0.96],
+        "window": window,
+        "input_delay_samples": 0,
+        "bc_type": {
+            "num_clusters": 8,
+            "bc_head_hidden": 32,
+            "emb_dim": 48,
+            "dual_stream_bc_head": 1,
+            "dropout": 0.0,
+        },
+    }
+    model = VapBCTypeV3(config, {})
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(0.05 * torch.randn_like(p))
+    sd = {k: v.clone() for k, v in model.state_dict().items() if not k.startswith("objective.")}
+    meta = {
+        "clusters": [
+            {
+                "id": i,
+                "id_1based": i + 1,
+                "code": f"C{i + 1}",
+                "label_ja": f"C{i + 1}テスト",
+                "label_en": f"C{i + 1} test",
+                "short_name_ja": f"C{i + 1}短",
+                "short_name_en": f"C{i + 1}s",
+                "pragmatic_role_ja": "テスト",
+                "pragmatic_role_en": "test",
+                "description_ja": "",
+                "description_en": "",
+                "prosody_summary": "",
+                "top_words": [{"word": "うん", "count": 10}],
+            }
+            for i in range(8)
+        ]
+    }
+    return {
+        "format": "maai_v3_bc_type",
+        "name": f"tiny_bc_type_v3_{seed}",
+        "config": config,
+        "state_dict": sd,
+        "assets": {},
+        "bc_type_meta": meta,
+    }
+
+
+@torch.no_grad()
+def test_v3_bc_type_stream_matches_batch_and_multiple():
+    """Verify VapBCTypeV3 streaming == batch, MaaiMultiple, interpret_bc_type, and mode safety."""
+    from maai.input import Chunk
+    from maai.models.vap_v3 import VapV3
+
+    obj = _tiny_v3_bc_type(seed=7, window=20)
+    rng = np.random.default_rng(123)
+    n_samples = 16000 * 3  # 3.0 s -> 37 frames (> window=20, exercises KV-cache trimming)
+    t = np.arange(n_samples) / 16000.0
+    a = (0.1 * rng.standard_normal(n_samples) + 0.25 * np.sin(2 * np.pi * 190 * t)).astype(np.float32)
+    b = (0.1 * rng.standard_normal(n_samples) + 0.25 * np.sin(2 * np.pi * 310 * t)).astype(np.float32)
+
+    # 1) Streaming Maai (10 ms chunks) vs MaaiBatch
+    maai = Maai(mode="bc_type", lang="jp", model_type="ver3", audio_ch1=Chunk(), audio_ch2=Chunk(), local_model=obj)
+    for s in range(0, n_samples - 159, 160):
+        maai.process(a[s : s + 160], b[s : s + 160])
+    rt_frames = []
+    while not maai.result_dict_queue.empty():
+        rt_frames.append(maai.get_result())
+
+    batch = MaaiBatch(mode="bc_type", lang="jp", model_type="ver3", local_model=obj)
+    b_out = batch.process(a, b)
+    assert len(rt_frames) == len(b_out["p_bc"]) == n_samples // 1280
+    assert np.issubdtype(b_out["bc_type_id"].dtype, np.integer), f"Expected int dtype, got {b_out['bc_type_id'].dtype}"
+
+    for key in ("p_bc", "p_bc_detect", "p_bc_type", "bc_emb"):
+        rt_arr = np.asarray([f[key] for f in rt_frames], dtype=np.float64)
+        bt_arr = np.asarray(b_out[key], dtype=np.float64)
+        diff = float(np.max(np.abs(rt_arr - bt_arr)))
+        assert diff < 2e-5, f"v3 bc_type stream vs batch mismatch on {key}: {diff:.2e}"
+    assert np.array_equal([f["bc_type_id"] for f in rt_frames], b_out["bc_type_id"])
+
+    # Semantic interpretation works on both Maai and MaaiBatch
+    interp_rt = maai.interpret_bc_type(rt_frames[-1], top_k=3)
+    interp_bt = batch.interpret_bc_type(MaaiBatch.to_frames(b_out)[-1], top_k=3)
+    assert interp_rt["predicted_code"] == interp_bt["predicted_code"]
+    assert interp_rt["label_ja"].endswith("テスト")
+
+    # 2) MaaiMultiple with v3 vap + v3 bc_type
+    torch.manual_seed(99)
+    vap_cfg = {k: v for k, v in obj["config"].items() if k != "bc_type"}
+    vap_m = VapV3(vap_cfg, {})
+    vap_obj = {
+        "format": "maai_v3",
+        "name": "tiny_vap_v3",
+        "config": vap_cfg,
+        "state_dict": {k: v.clone() for k, v in vap_m.state_dict().items() if not k.startswith("objective.")},
+        "assets": {},
+    }
+    multi = MaaiMultiple(
+        configs=[
+            {"mode": "vap", "lang": "jp", "model_type": "ver3", "local_model": vap_obj, "label": "vap_v3"},
+            {"mode": "bc_type", "lang": "jp", "model_type": "ver3", "local_model": obj, "label": "bc_v3"},
+        ],
+        audio_ch1=Chunk(),
+        audio_ch2=Chunk(),
+    )
+    for s in range(0, n_samples - 159, 160):
+        multi.process(a[s : s + 160], b[s : s + 160])
+    m_frames = []
+    while not multi.result_dict_queue.empty():
+        m_frames.append(multi.get_result())
+    assert len(m_frames) == len(rt_frames)
+    for key in ("p_bc", "p_bc_detect", "p_bc_type", "bc_emb"):
+        d = float(np.max(np.abs(
+            np.asarray([f["bc_v3"][key] for f in m_frames]) - np.asarray([f[key] for f in rt_frames])
+        )))
+        assert d < 1e-6, f"MaaiMultiple v3 bc_type mismatch on {key}: {d:.2e}"
+    interp_m = multi.interpret_bc_type(m_frames[-1], label="bc_v3")
+    assert interp_m["predicted_code"] == interp_rt["predicted_code"]
+
+    # 3) MaaiBatch with configs=[vap_v3, bc_type_v3]
+    b_multi = MaaiBatch(
+        configs=[
+            {"mode": "vap", "lang": "jp", "model_type": "ver3", "local_model": vap_obj, "label": "vap_v3"},
+            {"mode": "bc_type", "lang": "jp", "model_type": "ver3", "local_model": obj, "label": "bc_v3"},
+        ]
+    )
+    bm_out = b_multi.process(a, b)
+    assert np.max(np.abs(bm_out["bc_v3"]["p_bc_type"] - b_out["p_bc_type"])) < 1e-6
+    interp_bm = b_multi.interpret_bc_type(MaaiBatch.to_frames(bm_out)[-1], label="bc_v3")
+    assert interp_bm["predicted_code"] == interp_bt["predicted_code"]
+
+    # 4) Mode / checkpoint format mismatch raises ValueError
+    try:
+        Maai(mode="vap", lang="jp", model_type="ver3", audio_ch1=Chunk(), audio_ch2=Chunk(), local_model=obj)
+        raise AssertionError("Expected ValueError for maai_v3_bc_type checkpoint in mode='vap'")
+    except ValueError:
+        pass
+
+
 if __name__ == "__main__":
     test_vap_bc_type_stream_matches_batch()
     print("PASS: test_vap_bc_type_stream_matches_batch")
@@ -405,6 +556,8 @@ if __name__ == "__main__":
     print("PASS: test_semantic_interpretation_and_console_bar")
     test_backchannel_encoder_and_library_synthetic()
     print("PASS: test_backchannel_encoder_and_library_synthetic")
+    test_v3_bc_type_stream_matches_batch_and_multiple()
+    print("PASS: test_v3_bc_type_stream_matches_batch_and_multiple")
     if LOCAL_MODEL:
         test_real_model_e2e_realtime_vs_batch_and_multiple()
         print("PASS: test_real_model_e2e_realtime_vs_batch_and_multiple")

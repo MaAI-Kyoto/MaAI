@@ -77,7 +77,7 @@ while True:
 
 - `"normal"`: これまでのリリースで使っていた既存の標準モデル
 - `"normal-ver2"`: Mimi encoder を利用する新しいモデル
-- `"ver3"`: v3 のターンテイキングモデル（`size="small"`、`"medium"`、`"medium+"`、`"large"` の 4 つ）。[VAP モデル v3](readme/vap_v3_JP.md) を参照
+- `"ver3"`: v3 モデル（`mode="vap"` は `size="small"`、`"medium"`、`"medium+"`、`"large"`、`mode="bc_type"` は `"small"`、`"medium"`、`"medium+"`）。[VAP モデル v3](readme/vap_v3_JP.md)・[相槌種類予測](readme/vap_bc_type_JP.md) を参照
 
 <br>
 

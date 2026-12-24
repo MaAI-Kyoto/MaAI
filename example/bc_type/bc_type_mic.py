@@ -1,9 +1,9 @@
 """
 Real-time backchannel timing & interpretable latent type prediction with 1 mic input.
 
-Uses pretrained (non-finetuned) Mimi 12.5Hz (`model_type="normal-ver2"`).
-Pass `--local_model /path/to/vap-bc-type_mimi_state_dict_jp_12.5hz_20000msec.pt`
-to test with a local checkpoint before uploading to Hugging Face.
+Defaults to MaAI v3 (`model_type="ver3"`, `size="medium+"`). Also supports
+`size="small"` (CPC), `size="medium"` (Mimi all 9 layers), and v2 (`model_type="normal-ver2"`).
+Pass `--local_model /path/to/vap_bc_type_v3_mediump_jp.pt` to test a local checkpoint.
 """
 
 import argparse
@@ -13,9 +13,11 @@ from maai import Maai, MaaiInput, MaaiOutput
 
 def main():
     parser = argparse.ArgumentParser(description="Real-time VAP-BC-Type demo with microphone input")
+    parser.add_argument("--model_type", type=str, default="ver3", choices=["ver3", "normal-ver2"])
+    parser.add_argument("--size", type=str, default="medium+", choices=["small", "medium", "medium+"])
     parser.add_argument("--local_model", type=str, default=None, help="Optional local .pt checkpoint path")
     parser.add_argument("--device", type=str, default="cpu")
-    parser.add_argument("--no_onnx", action="store_true", help="Use PyTorch Mimi instead of ONNX Mimi")
+    parser.add_argument("--no_onnx", action="store_true", help="Use PyTorch Mimi instead of ONNX Mimi (v2 only)")
     parser.add_argument("--threshold", type=float, default=0.5, help="Timing threshold for printing semantic trigger")
     args = parser.parse_args()
 
@@ -31,7 +33,8 @@ def main():
         audio_ch1=mic,
         audio_ch2=zero,
         device=args.device,
-        model_type="normal-ver2",
+        model_type=args.model_type,
+        size=args.size if args.model_type == "ver3" else None,
         use_mimi_onnx=not args.no_onnx,
         mimi_onnx_precision="fp32",
         local_model=args.local_model,

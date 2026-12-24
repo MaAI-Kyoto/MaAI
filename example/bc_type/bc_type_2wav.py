@@ -26,6 +26,8 @@ def main():
     parser = argparse.ArgumentParser(description="Offline MaaiBatch bc_type demo")
     parser.add_argument("--wav_user", type=str, default=os.path.join(root, "wav_sample", "jpn_inoue_16k.wav"))
     parser.add_argument("--wav_sys", type=str, default=os.path.join(root, "wav_sample", "jpn_sumida_16k.wav"))
+    parser.add_argument("--model_type", type=str, default="ver3", choices=["ver3", "normal-ver2"])
+    parser.add_argument("--size", type=str, default="medium+", choices=["small", "medium", "medium+"])
     parser.add_argument("--local_model", type=str, default=None, help="Optional local .pt checkpoint path")
     parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--threshold", type=float, default=0.5)
@@ -40,7 +42,8 @@ def main():
         frame_rate=12.5,
         context_len_sec=20,
         device=args.device,
-        model_type="normal-ver2",
+        model_type=args.model_type,
+        size=args.size if args.model_type == "ver3" else None,
         local_model=args.local_model,
     )
 

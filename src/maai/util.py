@@ -55,10 +55,41 @@ NEMOTRON_ONNX_REPO_ID = "maai-kyoto/nemotron-streaming-onnx"
 V3_SIZE_TAGS = {"small": "small", "medium": "medium", "medium+": "mediump", "mediump": "mediump", "large": "large"}
 
 
-def download_v3_model(lang: str, size: str, mc: bool = True, cache_dir: str | None = None, force_download: bool = False) -> str:
-    """Path of the v3 checkpoint for ``lang`` ('jp', 'jp_kyoto', 'en', ...) and ``size`` ('small', 'medium',
-    'medium+', 'large'). With ``mc`` the noise-robust version is used when there is one (the teacher, 'large',
-    has none)."""
+V3_BC_TYPE_SIZE_TAGS = {"small": "small", "medium": "medium", "medium+": "mediump", "mediump": "mediump"}
+
+
+def download_v3_model(
+    lang: str,
+    size: str,
+    mc: bool = True,
+    cache_dir: str | None = None,
+    force_download: bool = False,
+    mode: str = "vap",
+) -> str:
+    """Path of the v3 checkpoint for ``mode`` ('vap' or 'bc_type'), ``lang``, and ``size``.
+
+    For ``mode='vap'``: ``size`` in ('small', 'medium', 'medium+', 'large') from ``vap_<lang>``;
+    with ``mc=True`` the noise-robust version is used when available.
+    For ``mode='bc_type'``: ``size`` in ('small', 'medium', 'medium+') from ``vap_bc_type_<lang>``.
+    """
+    from huggingface_hub.errors import EntryNotFoundError
+
+    if mode == "bc_type":
+        if size not in V3_BC_TYPE_SIZE_TAGS:
+            raise ValueError(
+                f"Unsupported v3 size for mode='bc_type': {size!r}. "
+                f"Use one of {sorted(set(V3_BC_TYPE_SIZE_TAGS) - {'mediump'})}."
+            )
+        key = f"vap_bc_type_{lang}"
+        if key not in repo_ids:
+            raise ValueError(f"No v3 bc_type models for lang={lang!r}.")
+        tag = V3_BC_TYPE_SIZE_TAGS[size]
+        filename = f"vap_bc_type_v3_{tag}_{lang}.pt"
+        return hf_hub_download(repo_id=repo_ids[key], filename=filename, cache_dir=cache_dir, force_download=force_download)
+
+    if mode != "vap":
+        raise ValueError(f"model_type='ver3' supports mode='vap' and mode='bc_type' only (got {mode!r}).")
+
     if size not in V3_SIZE_TAGS:
         raise ValueError(f"Unsupported v3 size: {size!r}. Use one of {sorted(set(V3_SIZE_TAGS) - {'mediump'})}.")
     key = f"vap_{lang}"
@@ -66,7 +97,6 @@ def download_v3_model(lang: str, size: str, mc: bool = True, cache_dir: str | No
         raise ValueError(f"No v3 models for lang={lang!r}.")
     tag = V3_SIZE_TAGS[size]
     names = ([f"vap_v3_{tag}_mc_{lang}.pt"] if mc and tag != "large" else []) + [f"vap_v3_{tag}_{lang}.pt"]
-    from huggingface_hub.errors import EntryNotFoundError
 
     for i, name in enumerate(names):
         try:

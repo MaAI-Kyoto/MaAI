@@ -45,7 +45,7 @@ import torch.nn as nn
 from .encoder import EncoderMimi
 from .model import DEPRECATED_MODE_ALIASES, _load_vap_model
 from .models.config import VapConfig
-from .models.vap_v3 import SAMPLES_PER_STEP as V3_SAMPLES_PER_STEP, is_v3_checkpoint, load_v3
+from .models.vap_v3 import SAMPLES_PER_STEP as V3_SAMPLES_PER_STEP, is_v3_checkpoint, load_v3, v3_checkpoint_mode
 from .util import MONO_CAPABLE_MODES, resolve_encoder_type
 
 # Modes whose ``encode_audio`` swaps audio1/audio2 before the model forward
@@ -225,7 +225,7 @@ class MaaiBatch:
             raise ValueError("Device must be a valid torch device string such as 'cpu', 'cuda', or 'cuda:0'.") from exc
         v3_kw = dict(cpc_model=cpc_model, cache_dir=cache_dir, force_download=force_download, nemotron_onnx_dir=nemotron_onnx_dir)
         if configs is None and mode is not None and (model_type == "ver3" or self._load_v3_checkpoint(local_model) is not None):
-            cfg = {"mode": mode, "lang": lang, "mc": mc, "size": size, "local_model": local_model, "label": "vap",
+            cfg = {"mode": mode, "lang": lang, "mc": mc, "size": size, "local_model": local_model, "label": mode,
                    "return_p_bins": return_p_bins, "model_type": "ver3"}
             if mono:
                 raise ValueError("v3 models are two-channel models; mono=True is not supported.")
@@ -467,15 +467,15 @@ class MaaiBatch:
         timing_threshold: float = 0.5,
     ) -> dict:
         """Interpret a single frame dict from ``bc_type`` into semantic cluster info."""
-        target_model = None
         for m in self.models:
             if m.mode == "bc_type" and (label is None or m.label == label):
-                target_model = m
-                break
-        if target_model is None:
-            raise ValueError("No 'bc_type' model is loaded in this MaaiBatch instance.")
-        sub = frame_result[target_model.label] if (self._nested and target_model.label in frame_result) else frame_result
-        return target_model.vap.interpret(sub, top_k=top_k, timing_threshold=timing_threshold)
+                sub = frame_result[m.label] if (self._nested and m.label in frame_result) else frame_result
+                return m.vap.interpret(sub, top_k=top_k, timing_threshold=timing_threshold)
+        for v3_label, v3_model, _ in self._v3_models:
+            if hasattr(v3_model, "interpret") and (label is None or v3_label == label):
+                sub = frame_result[v3_label] if (self._nested and v3_label in frame_result) else frame_result
+                return v3_model.interpret(sub, top_k=top_k, timing_threshold=timing_threshold)
+        raise ValueError("No 'bc_type' model is loaded in this MaaiBatch instance.")
 
     # ------------------------------------------------------------------
     # Internals
@@ -523,20 +523,29 @@ class MaaiBatch:
         """(label, model, return_p_bins) for one v3 config (``model_type="ver3"`` + ``size``, or a v3 ``local_model``)."""
         import types
 
-        if cfg.get("mode", "vap") != "vap":
-            raise ValueError("v3 models support mode='vap' only.")
+        cfg_mode = cfg.get("mode", "vap")
+        if cfg_mode not in ("vap", "bc_type"):
+            raise ValueError("v3 models support mode='vap' and mode='bc_type' only.")
         obj = self._load_v3_checkpoint(cfg.get("local_model"))
         if obj is None:
             if cfg.get("size") is None or cfg.get("lang") is None:
-                raise ValueError("A v3 config needs 'lang' and 'size' ('small', 'medium', 'medium+' or 'large'), or a v3 'local_model'.")
+                sizes_hint = "('small', 'medium', 'medium+')" if cfg_mode == "bc_type" else "('small', 'medium', 'medium+' or 'large')"
+                raise ValueError(f"A v3 config needs 'lang' and 'size' {sizes_hint}, or a v3 'local_model'.")
             from .util import download_v3_model
 
-            path = download_v3_model(cfg["lang"], cfg["size"], mc=cfg.get("mc", mc), cache_dir=cache_dir, force_download=force_download)
+            path = download_v3_model(
+                cfg["lang"], cfg["size"], mc=cfg.get("mc", mc), cache_dir=cache_dir, force_download=force_download, mode=cfg_mode
+            )
             obj = self._load_v3_checkpoint(path)
+        ckpt_mode = v3_checkpoint_mode(obj)
+        if cfg_mode != ckpt_mode:
+            raise ValueError(
+                f"v3 checkpoint format '{obj.get('format')}' is for mode='{ckpt_mode}', got mode='{cfg_mode}'."
+            )
         conf = types.SimpleNamespace(mimi_onnx_hf_cache_dir=cache_dir, mimi_onnx_hf_force_download=force_download,
                                      nemotron_onnx_dir=nemotron_onnx_dir)
         model = load_v3(obj, self.device, cpc_model=cpc_model, conf=conf, streaming=False)
-        return cfg.get("label", cfg.get("mode", "vap")), model, bool(cfg.get("return_p_bins", return_p_bins))
+        return cfg.get("label", cfg_mode), model, bool(cfg.get("return_p_bins", return_p_bins))
 
     @staticmethod
     def _load_v3_checkpoint(local_model):
@@ -572,7 +581,7 @@ class MaaiBatch:
             w2[i, : min(len(b), k_max * hop)] = b[: k_max * hop]
         for label, model, rpb in self._v3_models:
             out = model.process_batch(torch.from_numpy(w1).to(self.device), torch.from_numpy(w2).to(self.device))
-            out = {k: v.float().cpu().numpy() for k, v in out.items()}
+            out = {k: (v.float().cpu().numpy() if v.is_floating_point() else v.cpu().numpy()) for k, v in out.items()}
             for i, k in enumerate(n_frames):
                 sub = {key: val[i, off:k].copy() for key, val in out.items() if rpb or key not in P_BINS_KEYS}
                 if self._nested:

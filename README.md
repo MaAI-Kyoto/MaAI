@@ -83,7 +83,7 @@ while True:
 
 - `"normal"`: the existing default model variant used in previous releases
 - `"normal-ver2"`: a new model variant that uses the Mimi encoder
-- `"ver3"`: the v3 turn-taking models in four sizes (`size="small"`, `"medium"`, `"medium+"`, `"large"`); see [VAP Models v3](readme/vap_v3.md)
+- `"ver3"`: the v3 models (`size="small"`, `"medium"`, `"medium+"`, `"large"` for `mode="vap"`, and `"small"`, `"medium"`, `"medium+"` for `mode="bc_type"`); see [VAP Models v3](readme/vap_v3.md) and [Backchannel Type](readme/vap_bc_type.md)
 
 <br>
 

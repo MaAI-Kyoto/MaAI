@@ -7,14 +7,25 @@
 README: <a href="vap_bc_type.md">English</a> | <a href="vap_bc_type_JP.md">Japanese (日本語)</a>
 </p>
 
-`Maai`（または `MaaiBatch` / `MaaiMultiple`）の `mode` に `"bc_type"`、`model_type="normal-ver2"`、`frame_rate=12.5` を指定して利用します。
+`Maai`（または `MaaiBatch` / `MaaiMultiple`）の `mode` に `"bc_type"` を指定して利用します。**v3 モデル**（`model_type="ver3"`、`size="small" | "medium" | "medium+"`、**推奨**）と **v2 モデル**（`model_type="normal-ver2"`、`frame_rate=12.5`）の両方に対応しています。
 
-本モデルは2チャネル16 kHz音声（`audio_ch1` = ユーザ音声、`audio_ch2` = システム音声）を入力とし、**ファインチューニングなしの事前学習済み Mimi（12.5 Hz）** をエンコーダとして以下をリアルタイム・因果的に予測します：
+本モデルは2チャネル16 kHz音声（`audio_ch1` = ユーザ音声、`audio_ch2` = システム音声）を入力とし、12.5 Hz で以下をリアルタイム・因果的に予測します：
 1. **相槌タイミング予測**（0.5秒先 `p_bc`）および現在フレーム相槌検出（`p_bc_detect`）
 2. **相槌の潜在種類分布**（`p_bc_type`, `bc_type_id`）：表層表現と話者正規化韻律（ピッチ高さ・抑揚・傾き・長さ・強弱・反復）を統合した **解釈可能な8クラスタ** 上の条件付き確率分布
 3. **48次元連続潜在相槌ベクトル**（`bc_emb`）：`BackchannelEncoder` と同一空間上の L2 正規化ベクトル
 
 モデルファイルには **C1〜C8 の意味解釈メタデータ**（`maai.interpret_bc_type(result)`）と **相槌音声エンコーダ用パラメータ**（`BackchannelEncoder` / `BackchannelLibrary`）が同梱されており、対話システム・ロボット側で予測された相槌の意味を参照したり、手元の相槌音声ライブラリ（TTS・録音）から最適な音声をリアルタイム検索したりできます。
+
+## モデルバリエーション（日本語・`lang="jp"`）
+
+v3 モデルは凍結エンコーダ全層の重み付き統合と 30 秒コンテキストの CrossNorm ステレオ Trunk を用います（[VAP モデル v3](vap_v3_JP.md) と同一エンコーダ構成。`frame_rate`・`context_len_sec` は自動設定されます）。日本語評価セット（4,714 相槌イベント）での比較：
+
+| `model_type` | `size` | エンコーダ | 動作環境 / 80ms フレーム目安 | Timing F1 ↑ | Pre-onset Acc / MF1 ↑ | Pre-onset PPL ↓ | Emb Cos ↑ |
+| --- | --- | --- | --- | ---: | --- | ---: | ---: |
+| `"ver3"` | `"medium+"` *（推奨）* | Mimi（全9層）+ Nemotron ASR | CPU（約 60 ms）/ GPU | **0.5330** | **33.05% / 0.3166** | **5.891** | **0.4360** |
+| `"ver3"` | `"medium"` | Mimi（全9層） | CPU（約 22 ms）/ GPU | 0.5242 | 31.63% / 0.3051 | 6.018 | 0.4209 |
+| `"ver3"` | `"small"` | CPC | CPU（約 7 ms）/ GPU | 0.5176 | 32.14% / 0.3070 | 6.047 | 0.4202 |
+| `"normal-ver2"` | — | Mimi（最終層、FTなし） | CPU（約 20 ms）/ GPU | 0.4577 | 30.59% / 0.2920 | 6.244 | 0.3598 |
 
 ## 解釈可能な潜在相槌クラスタ（日本語・K=8）
 
@@ -43,12 +54,11 @@ output = MaaiOutput.ConsoleBar()
 maai = Maai(
     mode="bc_type",
     lang="jp",
-    frame_rate=12.5,
-    context_len_sec=20,
+    model_type="ver3",
+    size="medium+",  # "small" (CPC), "medium" (Mimi全9層), "medium+" (Mimi全9層+Nemotron)
     audio_ch1=mic,
     audio_ch2=zero,
     device="cpu",
-    model_type="normal-ver2",
 )
 maai.start()
 
@@ -65,7 +75,7 @@ while True:
 ```python
 from maai import MaaiBatch
 
-batch = MaaiBatch(mode="bc_type", lang="jp", frame_rate=12.5, device="cpu")
+batch = MaaiBatch(mode="bc_type", lang="jp", model_type="ver3", size="medium+", device="cpu")
 out = batch.process(wav_user, wav_sys)
 # out["p_bc"] (T,), out["p_bc_type"] (T, 8), out["bc_type_id"] (T,), out["bc_emb"] (T, 48)
 frames = MaaiBatch.to_frames(out)
@@ -96,6 +106,7 @@ best_wav_path = matches[0]["path"]
 
 ## パラメータ一覧
 
-| `lang` | `model_type` | `frame_rate` | `context_len_sec` | HuggingFace リポジトリ |
-| --- | --- | --- | --- | --- |
-| `jp` | `normal-ver2`（FTなし Mimi） | `12.5` | `20` | `maai-kyoto/vap_bc_type_jp` |
+| `lang` | `model_type` | `size` | `frame_rate` | `context_len_sec` | HuggingFace リポジトリ |
+| --- | --- | --- | --- | --- | --- |
+| `jp` | `ver3` | `small`, `medium`, `medium+` | `12.5`（固定） | `30`（固定） | `maai-kyoto/vap_bc_type_jp` |
+| `jp` | `normal-ver2`（FTなし Mimi） | — | `12.5` | `20` | `maai-kyoto/vap_bc_type_jp` |

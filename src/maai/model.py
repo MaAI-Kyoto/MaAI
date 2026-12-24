@@ -20,7 +20,7 @@ from .models.vap_nod import VapGPT_nod
 from .models.vap_nod_timing import VapGPT_nod_timing
 from .models.vap_nod_para import VapGPT_nod_para
 from .models.config import VapConfig
-from .models.vap_v3 import FRAME_HZ as V3_FRAME_HZ, is_v3_checkpoint, load_v3
+from .models.vap_v3 import FRAME_HZ as V3_FRAME_HZ, is_v3_checkpoint, load_v3, v3_checkpoint_mode
 # from .models.vap_prompt import VapGPT_prompt
 
 # Deprecated mode names -> (unified mode, forced mc value or None, single-channel only).
@@ -76,16 +76,19 @@ def _load_vap_model(
         tuple: (model on ``device`` in eval mode, checkpoint variant name such
         as ``'vap_mc'`` or ``'vap_mc_mono'``).
     """
-    # v3 checkpoint (format "maai_v3"): the file carries its own architecture,
-    # encoder weights, frame rate (12.5 Hz) and attention window.
+    # v3 checkpoint (format "maai_v3", "maai_v3_teacher", or "maai_v3_bc_type"):
+    # the file carries its own architecture, encoder weights, frame rate (12.5 Hz) and attention window.
     if isinstance(local_model, dict) and is_v3_checkpoint(local_model):
-        if mode != "vap":
-            raise ValueError("v3 checkpoints support mode='vap' only.")
+        ckpt_mode = v3_checkpoint_mode(local_model)
+        if mode != ckpt_mode:
+            raise ValueError(
+                f"v3 checkpoint format '{local_model.get('format')}' is for mode='{ckpt_mode}', got mode='{mode}'."
+            )
         if mono:
             raise ValueError("v3 checkpoints are two-channel models; audio_ch2 is required.")
         print("Loading v3 model:", local_model.get("name", "(unnamed)"))
         vap = load_v3(local_model, device, cpc_model=cpc_model, conf=conf)
-        return vap, "vap_v3"
+        return vap, f"{ckpt_mode}_v3"
 
     # Resolve the checkpoint variant (mc / mono) first, since it decides
     # which model class to build.
@@ -391,16 +394,19 @@ class Maai():
             print(f"[Warning] mode='{mode}' is deprecated; use {hint} instead.")
             mode = new_mode
 
-        # model_type="ver3": the checkpoint for (lang, size, mc) from the vap_<lang> repository.
+        # model_type="ver3": v3 checkpoints for mode='vap' (vap_<lang>) and mode='bc_type' (vap_bc_type_<lang>).
         if model_type == "ver3":
-            if mode != "vap":
-                raise ValueError("model_type='ver3' supports mode='vap' only.")
+            if mode not in ("vap", "bc_type"):
+                raise ValueError("model_type='ver3' supports mode='vap' and mode='bc_type' only.")
             if local_model is None:
                 if size is None:
-                    raise ValueError("model_type='ver3' needs size= ('small', 'medium', 'medium+' or 'large').")
+                    sizes_hint = "('small', 'medium', 'medium+')" if mode == "bc_type" else "('small', 'medium', 'medium+' or 'large')"
+                    raise ValueError(f"model_type='ver3' needs size= {sizes_hint}.")
                 from .util import download_v3_model
 
-                local_model = download_v3_model(lang, size, mc=mc, cache_dir=cache_dir, force_download=force_download)
+                local_model = download_v3_model(
+                    lang, size, mc=mc, cache_dir=cache_dir, force_download=force_download, mode=mode
+                )
             model_type = "normal"  # the v3 file carries its own encoders; the v2 encoder settings are unused
 
         # A v3 checkpoint (format "maai_v3") fixes the frame rate (12.5 Hz) and the
@@ -1190,8 +1196,8 @@ class MaaiMultiple:
 
         # v3 sub-models run their own encoders on the raw audio; the others
         # share one encoder. All must use the same frame (hop and overlap).
-        self._v3_subs = [sub for sub in self.sub_maais if sub.variant == "vap_v3"]
-        shared_subs = [sub for sub in self.sub_maais if sub.variant != "vap_v3"]
+        self._v3_subs = [sub for sub in self.sub_maais if sub.variant.endswith("_v3")]
+        shared_subs = [sub for sub in self.sub_maais if not sub.variant.endswith("_v3")]
         for sub in self.sub_maais[1:]:
             if (sub.audio_samples_per_frame, sub.frame_contxt_padding) != (
                 primary.audio_samples_per_frame, primary.frame_contxt_padding
@@ -1526,7 +1532,7 @@ class MaaiMultiple:
             }
 
             def _run_sub(label: str, sub: "Maai") -> tuple[str, dict]:
-                if sub.variant == "vap_v3":
+                if sub.variant.endswith("_v3"):
                     return label, self._step_v3(sub, x1_t, x2_t)
                 # inference_mode is thread-local, so re-enter it in workers.
                 with torch.inference_mode():
@@ -1701,6 +1707,21 @@ class MaaiMultiple:
             if lbl == label:
                 return sub
         raise KeyError(f"No sub-model with label '{label}'. Available: {self.labels}")
+
+    def interpret_bc_type(
+        self,
+        result: dict,
+        *,
+        label: str | None = None,
+        top_k: int = 3,
+        timing_threshold: float = 0.5,
+    ) -> dict:
+        """Interpret a combined ``get_result()`` dict for a ``bc_type`` sub-model."""
+        for lbl, sub in zip(self.labels, self.sub_maais):
+            if sub.mode == "bc_type" and (label is None or lbl == label):
+                sub_res = result[lbl] if lbl in result else result
+                return sub.interpret_bc_type(sub_res, top_k=top_k, timing_threshold=timing_threshold)
+        raise ValueError("No 'bc_type' sub-model is loaded in this MaaiMultiple instance.")
 
     def set_prompt_ch1(self, prompt: str, label: str | None = None):
         """Set channel-1 prompt on every ``vap_prompt`` sub-model (or only on ``label``)."""
