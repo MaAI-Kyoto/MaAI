@@ -19,7 +19,7 @@ v3 モデルは、**2 人の話者の少し先の発話の有無**を予測し�
 
 CPU の時間は、CPU 8 コアで `Maai.process` を 1 回呼んだときのものです。マシンによって変わります。
 
-- `Maai` クラスで `mode="vap"`、`model_type="normal-ver3"`、`size` を指定します。
+- `Maai` クラスで `mode="vap"`、`model_type="ver3"`、`size` を指定します。
 - 入力は 16kHz の 2 チャネル音声（2 人の話者）です。
 - `lang` は `"jp"`、`"jp_kyoto"`、`"en"` です。`mc=True`（既定）では、雑音に強いモデルがあればそれを使います。
 - v3 モデルは 12.5 Hz・文脈 30 秒で動きます。`frame_rate` と `context_len_sec` は使いません。
@@ -37,7 +37,7 @@ wav2 = MaaiInput.Wav(wav_file_path="path_to_your_system_wav_file")
 maai = Maai(
     mode="vap",
     lang="jp",
-    model_type="normal-ver3",
+    model_type="ver3",
     size="medium",
     audio_ch1=wav1,
     audio_ch2=wav2,
@@ -60,7 +60,7 @@ while True:
 ```python
 from maai import MaaiBatch
 
-batch = MaaiBatch(mode="vap", lang="jp", model_type="normal-ver3", size="medium+", device="cuda")
+batch = MaaiBatch(mode="vap", lang="jp", model_type="ver3", size="medium+", device="cuda")
 result = batch.process(wav_ch1, wav_ch2)    # 16 kHz の float32 配列
 result["p_now"]      # (n_frames, 2)
 result["time_sec"]   # 各予測の時刻
@@ -68,7 +68,7 @@ result["time_sec"]   # 各予測の時刻
 
 ### ほかのモデルと一緒に
 
-`MaaiMultiple` と `MaaiBatch` の `configs` に、`"model_type": "normal-ver3"` と `"size"` で並べられます。v3 モデルは自分の
+`MaaiMultiple` と `MaaiBatch` の `configs` に、`"model_type": "ver3"` と `"size"` で並べられます。v3 モデルは自分の
 エンコーダーを使い、12.5 Hz で動くので、Mimi のモデル（`model_type="normal-ver2"`）と組み合わせられます。
 
 ```python
@@ -76,7 +76,7 @@ from maai import MaaiMultiple
 
 maai = MaaiMultiple(
     configs=[
-        {"mode": "vap", "lang": "jp", "model_type": "normal-ver3", "size": "medium", "label": "vap_v3"},
+        {"mode": "vap", "lang": "jp", "model_type": "ver3", "size": "medium", "label": "vap_v3"},
         {"mode": "bc", "lang": "jp"},
     ],
     audio_ch1=mic1, audio_ch2=mic2,

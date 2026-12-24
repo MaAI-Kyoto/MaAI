@@ -20,7 +20,7 @@ with four sizes that trade speed for accuracy. They mix every layer of frozen sp
 
 CPU times: one `Maai.process` call with 8 CPU cores; they depend on the machine.
 
-- Set `mode="vap"`, `model_type="normal-ver3"` and `size` in the `Maai` class.
+- Set `mode="vap"`, `model_type="ver3"` and `size` in the `Maai` class.
 - The input is 16 kHz audio, 2-channel (two speakers).
 - `lang`: `"jp"`, `"jp_kyoto"` or `"en"`. `mc=True` (default) selects the noise-robust model when there is one.
 - v3 models run at 12.5 Hz with a 30 s context; `frame_rate` and `context_len_sec` are not used.
@@ -38,7 +38,7 @@ wav2 = MaaiInput.Wav(wav_file_path="path_to_your_system_wav_file")
 maai = Maai(
     mode="vap",
     lang="jp",
-    model_type="normal-ver3",
+    model_type="ver3",
     size="medium",
     audio_ch1=wav1,
     audio_ch2=wav2,
@@ -61,7 +61,7 @@ while True:
 ```python
 from maai import MaaiBatch
 
-batch = MaaiBatch(mode="vap", lang="jp", model_type="normal-ver3", size="medium+", device="cuda")
+batch = MaaiBatch(mode="vap", lang="jp", model_type="ver3", size="medium+", device="cuda")
 result = batch.process(wav_ch1, wav_ch2)    # 16 kHz float32 arrays
 result["p_now"]      # (n_frames, 2)
 result["time_sec"]   # time of each prediction
@@ -69,7 +69,7 @@ result["time_sec"]   # time of each prediction
 
 ### With other models
 
-v3 models can be listed in `MaaiMultiple` and `MaaiBatch` `configs` with `"model_type": "normal-ver3"` and `"size"`. They
+v3 models can be listed in `MaaiMultiple` and `MaaiBatch` `configs` with `"model_type": "ver3"` and `"size"`. They
 keep their own encoders, and run at 12.5 Hz, so they combine with the Mimi models (`model_type="normal-ver2"`):
 
 ```python
@@ -77,7 +77,7 @@ from maai import MaaiMultiple
 
 maai = MaaiMultiple(
     configs=[
-        {"mode": "vap", "lang": "jp", "model_type": "normal-ver3", "size": "medium", "label": "vap_v3"},
+        {"mode": "vap", "lang": "jp", "model_type": "ver3", "size": "medium", "label": "vap_v3"},
         {"mode": "bc", "lang": "jp"},
     ],
     audio_ch1=mic1, audio_ch2=mic2,

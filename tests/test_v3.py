@@ -63,7 +63,7 @@ def _stream(make, a, b):
 
 
 def _maai(obj):
-    return lambda: Maai(mode="vap", lang="jp", model_type="normal-ver3", audio_ch1=Chunk(), audio_ch2=Chunk(), local_model=obj,
+    return lambda: Maai(mode="vap", lang="jp", model_type="ver3", audio_ch1=Chunk(), audio_ch2=Chunk(), local_model=obj,
                         return_p_bins=True)
 
 
@@ -83,7 +83,7 @@ def test_stream_matches_batch():
     a, b = _wave(4.0, 1), _wave(4.0, 2)
     frames = _stream(_maai(obj), a, b)
     with redirect_stdout(io.StringIO()):
-        out = MaaiBatch(mode="vap", lang="jp", model_type="normal-ver3", local_model=obj, return_p_bins=True).process(a, b)
+        out = MaaiBatch(mode="vap", lang="jp", model_type="ver3", local_model=obj, return_p_bins=True).process(a, b)
     assert len(frames) == len(out["end_sample"]) == len(a) // 1280
     assert np.array_equal(out["end_sample"], (np.arange(len(frames)) + 1) * 1280)
     _assert_close(frames, out, label="stream vs batch: ")

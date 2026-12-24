@@ -357,7 +357,7 @@ class Maai():
             mc (bool): Prefer the noise-robust (multi-condition) model in
                 'vap' mode. Falls back to the standard model when no mc model
                 exists for the language. Ignored by the other modes.
-            size (str | None): With ``model_type="normal-ver3"``: 'small' (CPC),
+            size (str | None): With ``model_type="ver3"``: 'small' (CPC),
                 'medium' (Mimi), 'medium+' (Mimi + Nemotron) or 'large' (the
                 teacher; GPU). v3 models run at 12.5 Hz with a 30 s context
                 (``frame_rate`` and ``context_len_sec`` are ignored). Their
@@ -391,13 +391,13 @@ class Maai():
             print(f"[Warning] mode='{mode}' is deprecated; use {hint} instead.")
             mode = new_mode
 
-        # model_type="normal-ver3": the checkpoint for (lang, size, mc) from the vap_<lang> repository.
-        if model_type == "normal-ver3":
+        # model_type="ver3": the checkpoint for (lang, size, mc) from the vap_<lang> repository.
+        if model_type == "ver3":
             if mode != "vap":
-                raise ValueError("model_type='normal-ver3' supports mode='vap' only.")
+                raise ValueError("model_type='ver3' supports mode='vap' only.")
             if local_model is None:
                 if size is None:
-                    raise ValueError("model_type='normal-ver3' needs size= ('small', 'medium', 'medium+' or 'large').")
+                    raise ValueError("model_type='ver3' needs size= ('small', 'medium', 'medium+' or 'large').")
                 from .util import download_v3_model
 
                 local_model = download_v3_model(lang, size, mc=mc, cache_dir=cache_dir, force_download=force_download)
@@ -1063,7 +1063,7 @@ class MaaiMultiple:
     All sub-models must share the same encoder configuration:
     ``model_type``, ``frame_rate``, ``context_len_sec``, ``device``,
     ``inference_chunk_frames`` and the ``mimi_*`` parameters. v3 models
-    (``"model_type": "normal-ver3"`` with ``"size"``, or a v3 ``local_model``) can be
+    (``"model_type": "ver3"`` with ``"size"``, or a v3 ``local_model``) can be
     listed too: they keep their own encoders (no sharing) and run at 12.5 Hz,
     so they combine with the other 12.5 Hz models (``model_type="normal-ver2"``).
     Per-model differences allowed in ``configs`` are

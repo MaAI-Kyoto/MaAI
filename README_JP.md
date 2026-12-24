@@ -77,7 +77,7 @@ while True:
 
 - `"normal"`: これまでのリリースで使っていた既存の標準モデル
 - `"normal-ver2"`: Mimi encoder を利用する新しいモデル
-- `"normal-ver3"`: v3 のターンテイキングモデル（`size="small"`、`"medium"`、`"medium+"`、`"large"` の 4 つ）。[VAP モデル v3](readme/vap_v3_JP.md) を参照
+- `"ver3"`: v3 のターンテイキングモデル（`size="small"`、`"medium"`、`"medium+"`、`"large"` の 4 つ）。[VAP モデル v3](readme/vap_v3_JP.md) を参照
 
 <br>
 
@@ -91,7 +91,7 @@ while True:
 ターンテイキングモデルはVAPを用い、次の瞬間にどちらが発話するかを予測します。
 
 - [VAPモデル](readme/vap_JP.md)（ノイズロバスト版・1チャンネル版は自動で選択されます）
-- [VAPモデル v3](readme/vap_v3_JP.md)（`model_type="normal-ver3"`。CPU で実時間の小さいものから GPU の音声 LLM のものまで 4 つ。ストリーミングとバッチ推論）
+- [VAPモデル v3](readme/vap_v3_JP.md)（`model_type="ver3"`。CPU で実時間の小さいものから GPU の音声 LLM のものまで 4 つ。ストリーミングとバッチ推論）
 - [3人用VAPモデル（`MaaiTri`）](readme/vap_tri.md) — 🚧 **開発中です。** 予測性能は十分に評価されておらず、API・モデル・ファイル名は予告なく変更されることがあります。
 
 ### 音声区間検出
@@ -341,7 +341,7 @@ conda install -c conda-forge vs2015_runtime
 Mimi は https://huggingface.co/kyutai/mimi で公開されており、ライセンスは CC BY 4.0 です。
 MaAI では Mimi 自体は改変せず、そのままエンコーダとして利用し、別の下流モデルと結合して使用しています。
 
-`model_type="normal-ver3"` を利用する場合、エンコーダーはそれぞれの配布元から取得し、そのライセンスに従います:
+`model_type="ver3"` を利用する場合、エンコーダーはそれぞれの配布元から取得し、そのライセンスに従います:
 Mimi（CC BY 4.0）、Nemotron（`nvidia/nemotron-3.5-asr-streaming-0.6b`: OpenMDW-1.1、
 `nvidia/nemotron-speech-streaming-en-0.6b`: NVIDIA Open Model License）、`size="large"` では
 Voxtral Mini 4B Realtime（Apache 2.0）。詳しくは [VAP モデル v3](readme/vap_v3_JP.md#ファイル) を参照してください。

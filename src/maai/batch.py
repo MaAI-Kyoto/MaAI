@@ -179,12 +179,12 @@ class MaaiBatch:
                 ``MaaiInput.Zero()`` in ``Maai`` / ``MaaiMultiple``.
             mc (bool): Prefer the noise-robust 'vap' model (default for configs).
             local_model (str | None): Local checkpoint for ``mode``.
-            size (str | None): With ``model_type="normal-ver3"``: 'small', 'medium',
+            size (str | None): With ``model_type="ver3"``: 'small', 'medium',
                 'medium+' or 'large' (see :class:`maai.Maai`). v3 models take
                 two channels and run their own encoders over the whole
                 recording in PyTorch (Mimi from ``transformers``, Nemotron
                 weights from the Hugging Face Hub), with the values of their
-                stream (float32). In ``configs``, give ``"model_type": "normal-ver3"``
+                stream (float32). In ``configs``, give ``"model_type": "ver3"``
                 and ``"size"`` (or a v3 ``local_model``); they can be combined
                 with the Mimi models (12.5 Hz), whose first-frame drop then
                 applies to the v3 results as well so that all share
@@ -224,16 +224,16 @@ class MaaiBatch:
         except RuntimeError as exc:
             raise ValueError("Device must be a valid torch device string such as 'cpu', 'cuda', or 'cuda:0'.") from exc
         v3_kw = dict(cpc_model=cpc_model, cache_dir=cache_dir, force_download=force_download, nemotron_onnx_dir=nemotron_onnx_dir)
-        if configs is None and mode is not None and (model_type == "normal-ver3" or self._load_v3_checkpoint(local_model) is not None):
+        if configs is None and mode is not None and (model_type == "ver3" or self._load_v3_checkpoint(local_model) is not None):
             cfg = {"mode": mode, "lang": lang, "mc": mc, "size": size, "local_model": local_model, "label": "vap",
-                   "return_p_bins": return_p_bins, "model_type": "normal-ver3"}
+                   "return_p_bins": return_p_bins, "model_type": "ver3"}
             if mono:
                 raise ValueError("v3 models are two-channel models; mono=True is not supported.")
             self._v3_models.append(self._load_v3_entry(cfg, mc, return_p_bins, **v3_kw))
             self._v3_only(nested=False, batch_size=batch_size)
             return
         if configs is not None:
-            v3_cfgs = [c for c in configs if c.get("model_type") == "normal-ver3" or self._load_v3_checkpoint(c.get("local_model")) is not None]
+            v3_cfgs = [c for c in configs if c.get("model_type") == "ver3" or self._load_v3_checkpoint(c.get("local_model")) is not None]
             if v3_cfgs and mono:
                 raise ValueError("v3 models are two-channel models; mono=True is not supported.")
             labels = [c.get("label", c.get("mode")) for c in configs]
@@ -520,7 +520,7 @@ class MaaiBatch:
         self.drop_first_frame = False
 
     def _load_v3_entry(self, cfg: dict, mc: bool, return_p_bins: bool, cpc_model, cache_dir, force_download, nemotron_onnx_dir):
-        """(label, model, return_p_bins) for one v3 config (``model_type="normal-ver3"`` + ``size``, or a v3 ``local_model``)."""
+        """(label, model, return_p_bins) for one v3 config (``model_type="ver3"`` + ``size``, or a v3 ``local_model``)."""
         import types
 
         if cfg.get("mode", "vap") != "vap":

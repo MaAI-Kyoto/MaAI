@@ -138,7 +138,7 @@ def resolve_encoder_type(model_type: str = "normal") -> str:
     try:
         return MODEL_TYPE_TO_ENCODER_TYPE[model_type]
     except KeyError as exc:
-        supported_model_types = list(MODEL_TYPE_TO_ENCODER_TYPE.keys())
+        supported_model_types = list(MODEL_TYPE_TO_ENCODER_TYPE.keys()) + ["ver3"]
         raise ValueError(
             f"Unsupported model_type: {model_type}. Supported model_type values are: {supported_model_types}"
         ) from exc

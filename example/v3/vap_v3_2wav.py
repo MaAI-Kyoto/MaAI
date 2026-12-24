@@ -2,7 +2,7 @@
 """
 This script is an example of how to use the v3 turn-taking (VAP) models with two WAV files.
 
-model_type="normal-ver3" selects the v3 models; size picks one of them:
+model_type="ver3" selects the v3 models; size picks one of them:
   "small"   (CPC encoder)
   "medium"  (Mimi encoder)
   "medium+" (Mimi + Nemotron encoders)
@@ -31,7 +31,7 @@ def test():
     maai = Maai(
         mode="vap",
         lang="jp",
-        model_type="normal-ver3",
+        model_type="ver3",
         size="medium",
         audio_ch1=wav1,
         audio_ch2=wav2,

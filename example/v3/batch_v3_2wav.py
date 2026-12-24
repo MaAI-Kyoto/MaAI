@@ -6,7 +6,7 @@ The whole recordings are scored in one pass (on GPU with device="cuda"); the
 values are the same as those of the frame-by-frame stream (Maai). A v3 model
 can also be listed in ``configs`` together with the Mimi models
 (model_type="normal-ver2"), e.g.
-    configs=[{"mode": "vap", "lang": "jp", "model_type": "normal-ver3", "size": "medium+", "label": "vap_v3"},
+    configs=[{"mode": "vap", "lang": "jp", "model_type": "ver3", "size": "medium+", "label": "vap_v3"},
              {"mode": "bc", "lang": "jp"}]
 """
 
@@ -33,7 +33,7 @@ def main():
     batch = MaaiBatch(
         mode="vap",
         lang="jp",
-        model_type="normal-ver3",
+        model_type="ver3",
         size="medium+",
         device="cpu",   # "cuda" for GPU
     )
