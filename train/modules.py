@@ -33,6 +33,7 @@ class MultiHeadAttention(nn.Module):
         assert dim % num_heads == 0
         self.num_heads = num_heads
         self.dim = dim
+        self.head_dim = dim // num_heads
 
         # key, query, value projections for all heads
         self.key = nn.Linear(dim, dim, bias=bias)
@@ -79,31 +80,65 @@ class MultiHeadAttention(nn.Module):
         qk = qk.masked_fill(mask == 0, float("-inf"))
         return qk
 
+    def _sdpa_mask(
+        self,
+        T_query: int,
+        T_total: int,
+        device: torch.device,
+        dtype: torch.dtype,
+        mask: Optional[torch.Tensor] = None,
+    ) -> Tuple[Optional[torch.Tensor], bool]:
+        if mask is None:
+            if T_query == T_total:
+                return None, True
+            causal = MultiHeadAttention.prepare_causal_mask(
+                T_total, device=device, dtype=torch.bool
+            )
+            return causal[..., -T_query:, :], False
+        return (mask != 0).to(device=device), False
+
     def forward(
         self,
         Q: torch.Tensor,
         K: torch.Tensor,
         V: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
+        return_attn: bool = True,
     ):
         # batch size, sequence length, embedding dimensionality (n_embd)
-        B, T, D = Q.size()
+        B, T_q, D = Q.size()
+        T_kv = K.size(1)
 
         # calculate query, key, values for all heads in batch and move head forward to be the batch dim
-        k = self.unstack_heads(self.key(K))  # (B, heads, T, D_head)
-        q = self.unstack_heads(self.query(Q))  # (B, heads, T, D_head)
-        v = self.unstack_heads(self.value(V))  # (B, heads, T, D_head)
+        k = self.key(K).view(B, T_kv, self.num_heads, self.head_dim).transpose(1, 2)
+        q = self.query(Q).view(B, T_q, self.num_heads, self.head_dim).transpose(1, 2)
+        v = self.value(V).view(B, T_kv, self.num_heads, self.head_dim).transpose(1, 2)
 
-        # QK
-        att = self.get_scores(q, k) * self.scale  #  (B, nh, T, T)
-        att = self.mask_scores(att, mask)
-        att = F.softmax(att, dim=-1)
+        if not return_attn:
+            attn_mask, is_causal = self._sdpa_mask(
+                T_q, T_kv, q.device, q.dtype, mask=mask
+            )
+            y = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=self.attn_drop.p if self.training else 0.0,
+                is_causal=is_causal,
+                scale=self.scale,
+            )
+            att = None
+        else:
+            # QK
+            att = self.get_scores(q, k) * self.scale  #  (B, nh, T, T)
+            att = self.mask_scores(att, mask)
+            att = F.softmax(att, dim=-1)
 
-        # Softmax, dropout, values
-        y = self.attn_drop(att) @ v  # (B, nh, T, T) x (B, nh, T, hs) -> (B, nh, T, hs)
+            # Softmax, dropout, values
+            y = self.attn_drop(att) @ v  # (B, nh, T, T) x (B, nh, T, hs) -> (B, nh, T, hs)
 
         # re-assemble all head outputs side by side
-        y = self.stack_heads(y)
+        y = y.transpose(1, 2).reshape(B, T_q, D)
 
         # output projection
         y = self.resid_drop(self.proj(y))
@@ -168,48 +203,60 @@ class MultiHeadAttentionAlibi(MultiHeadAttention):
         )
 
     def get_alibi_mask(self, T: int, device="cpu", dtype=torch.float32):
-        rel_bias_mat = MultiHeadAttentionAlibi.get_relative_bias_matrix(
-            T, self.num_heads, device, dtype
+        idx = torch.arange(T, device=device)
+        rel = (idx.view(1, -1) - idx.view(-1, 1)).to(dtype=dtype)  # j - i, <= 0 in the past
+        causal = torch.where(
+            rel <= 0,
+            torch.zeros((), device=device, dtype=dtype),
+            torch.tensor(float("-inf"), device=device, dtype=dtype),
         )
-        alibi = rel_bias_mat * self.m.unsqueeze(0).unsqueeze(-1).to(device)
-
-        # Causal mask (standard GPT pask)
-        # lower triangle = 1
-        # upper triangle = 0
-        mask = MultiHeadAttention.prepare_causal_mask(T, device, dtype)  # (1, 1, T, T)
-        # Repeat to get a mask for each head
-        mask = mask.repeat(1, self.num_heads, 1, 1)  # (1, num_heads, T, T)
-        # fill "future" information with negative infinity
-        mask.masked_fill_(mask == 0, float("-inf"))
-
-        # Add causality mask to alibi  (1, num_heads, T, T)
-        alibi = alibi.unsqueeze(-2) + mask
+        slopes = self.m.detach().to(device=device, dtype=dtype).view(1, self.num_heads, 1, 1)
+        alibi = slopes * rel.clamp(max=0).view(1, 1, T, T) + causal.view(1, 1, T, T)
         alibi.requires_grad_(False)  # this should not be trained
         return alibi
 
-    def mask_scores(self, qk: torch.Tensor, mask=None):
-        T = qk.size(-1)
+    def _get_alibi_mask(
+        self,
+        T_query: int,
+        T_total: int,
+        device: torch.device,
+        dtype: torch.dtype,
+        mask: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
         if mask is None:
-            if self.mask is None or self.mask.shape[-1] < T:
-                mask = self.get_alibi_mask(T, device=qk.device, dtype=qk.dtype)
+            if (
+                self.mask is None
+                or self.mask.shape[-1] < T_total
+                or self.mask.device != device
+                or self.mask.dtype != dtype
+            ):
+                mask = self.get_alibi_mask(T_total, device=device, dtype=dtype)
                 if self.context_limit > 0:
-                    for j in range(mask.shape[2]):
-                        del_mask_start = 0
-                        del_mask_end = max(0, j - self.context_limit + 1)
-                        for n in range(del_mask_start, del_mask_end):
-                            mask[..., j, n] = float("-inf")
-                
+                    idx = torch.arange(T_total, device=device)
+                    band = idx.view(1, -1) < (idx.view(-1, 1) - self.context_limit + 1)
+                    mask = mask.masked_fill(band, float("-inf"))
                 self.mask = mask
             else:
-                mask = self.mask[..., :T, :T]
-            # print(mask)
-            # print("mask: ", tuple(mask.shape))
+                mask = self.mask[..., :T_total, :T_total]
+        else:
+            mask = mask.to(device=device, dtype=dtype)
+        return mask[..., -T_query:, :]
 
-        # add aLiBi-mask to qk (see Figure 3.)
-        # Addition/translation does not effect softmax (over each row)
-        # mentioned in the original representation
-        qk = qk + mask.to(qk.device)
-        return qk
+    def _sdpa_mask(
+        self,
+        T_query: int,
+        T_total: int,
+        device: torch.device,
+        dtype: torch.dtype,
+        mask: Optional[torch.Tensor] = None,
+    ) -> Tuple[Optional[torch.Tensor], bool]:
+        return self._get_alibi_mask(T_query, T_total, device, dtype, mask=mask), False
+
+    def mask_scores(self, qk: torch.Tensor, mask=None):
+        alibi_mask = self._get_alibi_mask(
+            qk.size(-2), qk.size(-1), qk.device, qk.dtype, mask=mask
+        )
+        return qk + alibi_mask
 
 
 class TransformerLayer(nn.Module):
@@ -229,7 +276,8 @@ class TransformerLayer(nn.Module):
         ffn_activation: str = "GELU",
         dropout: float = 0.1,
         cross_attention: bool = False,
-        context_limit: int = -1
+        context_limit: int = -1,
+        cross_norm: bool = False,
     ):
         super().__init__()
         self.dim = dim
@@ -253,20 +301,25 @@ class TransformerLayer(nn.Module):
             self.mha_cross = MultiHeadAttentionAlibi(
                 dim=dim, num_heads=num_heads, dropout=dropout, context_limit=context_limit
             )
+            if cross_norm:
+                self.ln_src_kv = nn.LayerNorm(dim)
 
     def forward(
         self,
         x: torch.Tensor,
         src: Optional[torch.Tensor] = None,
         mask: Optional[torch.Tensor] = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+        return_attn: bool = False,
+    ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
         """
         Using pre-layer-normalization: https://arxiv.org/pdf/2002.04745.pdf
         """
 
         # Self-attention
         z = self.ln_self_attn(x)
-        self_attn, self_attn_weights = self.mha(Q=z, K=z, V=z, mask=mask)
+        self_attn, self_attn_weights = self.mha(
+            Q=z, K=z, V=z, mask=mask, return_attn=return_attn
+        )
 
         # Residual
         x = x + self.dropout(self_attn)
@@ -275,10 +328,9 @@ class TransformerLayer(nn.Module):
         cross_attn_weights = None
         if self.cross_attention and src is not None:
             z = self.ln_src_attn(x)
-            # https://nn.labml.ai/transformers/models.html#section-16
-            # Don't normalize src... why?
+            kv = self.ln_src_kv(src) if hasattr(self, "ln_src_kv") else src
             cross_attn, cross_attn_weights = self.mha_cross(
-                Q=z, K=src, V=src, mask=mask
+                Q=z, K=kv, V=kv, mask=mask, return_attn=return_attn
             )
             x = x + self.dropout(cross_attn)
 
@@ -292,11 +344,12 @@ class TransformerStereoLayer(TransformerLayer):
         x1: torch.Tensor,
         x2: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
+        return_attn: bool = False,
     ):
         # sa1w: self-attention-weights 1
         # ca1w: cross-attention-weights 1
-        z1, sa1w, ca1w = super().forward(x=x1, src=x2, mask=mask)
-        z2, sa2w, ca2w = super().forward(x=x2, src=x1, mask=mask)
+        z1, sa1w, ca1w = super().forward(x=x1, src=x2, mask=mask, return_attn=return_attn)
+        z2, sa2w, ca2w = super().forward(x=x2, src=x1, mask=mask, return_attn=return_attn)
         return z1, z2, [sa1w, ca1w, sa2w, ca2w]
 
 
@@ -359,7 +412,7 @@ class GPT(nn.Module):
         all_attention = []
 
         for layer in self.layers:
-            x, self_attn_weights, _ = layer(x)
+            x, self_attn_weights, _ = layer(x, return_attn=attention)
             if attention:
                 all_attention.append(self_attn_weights)
 
@@ -373,6 +426,10 @@ class GPT(nn.Module):
 
 
 class GPTStereo(GPT):
+    def __init__(self, *args, cross_norm: bool = False, **kwargs):
+        self.cross_norm = cross_norm
+        super().__init__(*args, **kwargs)
+
     def _build_layers(self):
         layers = []
         for _ in range(self.num_layers):
@@ -384,7 +441,8 @@ class GPTStereo(GPT):
                     ffn_activation=self.activation,
                     dropout=self.dropout,
                     cross_attention=True,
-                    context_limit=self.context_limit
+                    context_limit=self.context_limit,
+                    cross_norm=self.cross_norm,
                 )
             )
         self.layers = nn.ModuleList(layers)
@@ -401,7 +459,7 @@ class GPTStereo(GPT):
         cross_attn_a = []
         cross_attn_b = []
         for layer in self.layers:
-            x1, x2, attn_list = layer(x1=x1, x2=x2)
+            x1, x2, attn_list = layer(x1=x1, x2=x2, return_attn=attention)
             if attention:
                 # [sa1w, ca1w, sa2w, ca2w] = attn_list
                 self_attn_a.append(attn_list[0])
