@@ -65,7 +65,7 @@ def erb_bands(K, sr, n_bands=48, min_bins=2):
 class _MinStat:
     """Stationary noise PSD estimate by minimum statistics (sub-window method)."""
 
-    def __init__(self, K, sub_len, n_sub, bias=1.5):
+    def __init__(self, K, sub_len, n_sub, bias=1.65):
         self.sub_len, self.n_sub, self.bias = sub_len, n_sub, bias
         self.P = None
         self.cur = np.full(K, np.inf)

@@ -16,7 +16,7 @@ from scipy.signal import butter, resample_poly, sosfiltfilt
 
 from .._bands import resolve_frame_params
 from .aes2 import residual_echo_suppress_v2
-from .delay import align_reference, estimate_delay
+from .delay import align_reference, analyze_pair_offline
 from .pbfdaf import pbfdaf
 
 DEFAULTS = dict(
@@ -24,15 +24,17 @@ DEFAULTS = dict(
     hpf_hz=60.0,
     margin=None,         # None: 2 ms at sr (32 @ 16 kHz, 48 @ 24 kHz, 96 @ 48 kHz)
     block=None,          # None: 16 ms at sr (256 @ 16 kHz, 384 @ 24 kHz, 768 @ 48 kHz)
-    n_part=12,           # filter length = block * n_part (192 ms)
-    mu_max=0.5,
+    n_part=20,           # filter length = block * n_part (320 ms)
+    mu_max=0.75,
     adapt_mode="far_single",
+    dtd_auto=True,       # PHAT-guided gain-invariant bidirectional double-talk calibration
+    warmup=True,         # forward-backward pre-adaptation on earliest far-end blocks
     near_hold_ms=300.0,  # freeze adaptation after near-end speech
     dtd_ratio_db=6.0,
     passes=2,
-    drift_threshold=2.0,
+    drift_threshold=0.5,
     aes=True,            # False: linear AEC only (least distortion)
-    aes_t60=0.3,
+    aes_t60=0.35,
     aes_pow_path=True,   # use the power-domain bleed path model for the residual estimate
     aes_beta=0.7,        # residual suppression strength
     aes_floor_db=-25.0,  # band gain floor during near-end speech
@@ -58,22 +60,23 @@ def preprocess(x, sr_in, sr, hpf_hz):
     return x
 
 
-def linear_stage(mic, ref, delay, clock_drift, p, log):
+def linear_stage(mic, ref, delay, clock_drift, p, log, far_mask=None):
     """Linear AEC. Returns (pbfdaf result dict, aligned reference)."""
     ref_al = align_reference(ref, len(mic), delay, p["margin"], clock_drift, p["drift_threshold"])
     t0 = time.time()
     res = pbfdaf(mic, ref_al, block=p["block"], n_part=p["n_part"], mu_max=p["mu_max"],
                  dtd_ratio_db=p["dtd_ratio_db"], adapt_mode=p["adapt_mode"],
-                 near_hold_ms=p["near_hold_ms"], sr=p["sr"])
+                 near_hold_ms=p["near_hold_ms"], sr=p["sr"], far_mask=far_mask,
+                 warmup=p.get("warmup", True))
     log["aec"] = res["stats"]
     log["aec_sec"] = round(time.time() - t0, 1)
     return res, ref_al
 
 
-def aes_stage(mic, res, ref_al, p, log):
-    """Residual suppression. Returns (output, output without comfort noise)."""
+def aes_stage(mic, res, ref_al, p, log, base_learn_mask=None, max_ratio=None, partner_ratio=None):
+    """Residual suppression. Returns (output, output without comfort noise, stage learn mask)."""
     if not p["aes"]:
-        return res["e"], res["e"]
+        return res["e"], res["e"], None
     t0 = time.time()
     _, _, nfft = resolve_frame_params(p["sr"], block=p["block"])
     out, st, clean = residual_echo_suppress_v2(
@@ -81,10 +84,13 @@ def aes_stage(mic, res, ref_al, p, log):
         t60=p["aes_t60"], dtd_ratio_db=p["dtd_ratio_db"], near_hold_ms=p["near_hold_ms"],
         use_pow_path=p["aes_pow_path"], dd_alpha=p["aes_dd_alpha"], absent_db=p["aes_absent_db"],
         near_thr_db=p["aes_near_thr_db"], pre_ms=p["aes_pre_ms"], post_ms=p["aes_post_ms"],
-        cng=p["aes_cng"], n_bands=p["aes_n_bands"], res_cap=p["aes_res_cap"], return_clean=True)
+        cng=p["aes_cng"], n_bands=p["aes_n_bands"], res_cap=p["aes_res_cap"],
+        warmup=p.get("warmup", True), base_learn_mask=base_learn_mask,
+        max_ratio=max_ratio, partner_ratio=partner_ratio, return_clean=True)
+    learn_mask = st.pop("_learn_mask", None)
     log["aes"] = st
     log["aes_sec"] = round(time.time() - t0, 1)
-    return out, clean
+    return out, clean, learn_mask
 
 
 def process_pair(a, b, sr_in, **kw):
@@ -114,17 +120,22 @@ def process_pair(a, b, sr_in, **kw):
     n = min(len(a), len(b))
     a, b = a[:n], b[:n]
 
-    # peak normalization (as in Seamless Interaction); the original scale is restored at the end
-    ga = np.max(np.abs(a)) + 1e-12
-    gb = np.max(np.abs(b)) + 1e-12
-    a, b = a / ga, b / gb
+    # Joint peak normalization preserves the physical relative gain between the two microphones;
+    # the original scale is restored at the end.
+    ga = float(np.max(np.abs(a))) + 1e-12
+    gb = float(np.max(np.abs(b))) + 1e-12
+    g_joint = max(ga, gb)
+    a, b = a / g_joint, b / g_joint
 
-    # Delay estimation: half the difference of the two directions' slopes = clock drift
-    # (distance changes due to speaker movement have the same sign in both directions)
-    dBA = estimate_delay(a, b, sr, ratio_db=p["dtd_ratio_db"])
-    dAB = estimate_delay(b, a, sr, ratio_db=p["dtd_ratio_db"])
+    # Whole-recording PHAT causality, gain-invariant DTD, and delay/drift estimation
+    info = analyze_pair_offline(
+        a, b, sr, block, dtd_ratio_db=p["dtd_ratio_db"],
+        near_hold_ms=p["near_hold_ms"], auto_calibrate=p["dtd_auto"]
+    )
+    dBA, dAB = info["dBA"], info["dAB"]
     clock_drift = (dBA["drift"] - dAB["drift"]) / 2.0
-    log = dict(params=p, n_samples=n, peak_a=float(ga), peak_b=float(gb), clock_drift=clock_drift,
+    log = dict(params=p, n_samples=n, peak_a=ga, peak_b=gb, clock_drift=clock_drift,
+               coupling_db=info["coupling_db"],
                delay_b_to_a={k: v for k, v in dBA.items() if k != "block_delays"},
                delay_a_to_b={k: v for k, v in dAB.items() if k != "block_delays"},
                a={}, b={})
@@ -137,26 +148,29 @@ def process_pair(a, b, sr_in, **kw):
     for it in range(p["passes"]):
         la = log["a"].setdefault(f"pass{it + 1}", {})
         lb = log["b"].setdefault(f"pass{it + 1}", {})
-        res_a, ral_a = linear_stage(a, ref_b, *dl_a, p, la)
-        res_b, ral_b = linear_stage(b, ref_a, *dl_b, p, lb)
+        res_a, ral_a = linear_stage(a, ref_b, *dl_a, p, la, far_mask=info["far_a"])
+        res_b, ral_b = linear_stage(b, ref_a, *dl_b, p, lb, far_mask=info["far_b"])
         ref_b, ref_a = res_b["e"].astype(np.float64), res_a["e"].astype(np.float64)
 
     # Residual suppression
-    a_out, a_cl = aes_stage(a, res_a, ral_a, p, la)
-    b_out, b_cl = aes_stage(b, res_b, ral_b, p, lb)
-    # aes_refine: re-run AES using the partner's AES output (without comfort noise) as the reference.
-    # Less of our own voice remains in the reference, so it no longer leaks into the power-domain bleed
-    # estimate (the power model ignores phase, so a non-linearly processed reference is fine).
+    a_out, a_cl, learn_a = aes_stage(a, res_a, ral_a, p, la,
+                                     max_ratio=info["ratio_ba"], partner_ratio=info["ratio_ab"])
+    b_out, b_cl, learn_b = aes_stage(b, res_b, ral_b, p, lb,
+                                     max_ratio=info["ratio_ab"], partner_ratio=info["ratio_ba"])
+    # aes_refine: re-run AES using the partner's AES output (without comfort noise) as the reference,
+    # reusing stage-1 learning decisions gated by the cleaned reference power (matching real-time stage 2).
     for it in range(p["aes_refine"]):
         lr_a = log["a"].setdefault(f"refine{it + 1}", {})
         lr_b = log["b"].setdefault(f"refine{it + 1}", {})
         rb = align_reference(b_cl.astype(np.float64), n, dl_a[0], p["margin"], dl_a[1], p["drift_threshold"])
         ra = align_reference(a_cl.astype(np.float64), n, dl_b[0], p["margin"], dl_b[1], p["drift_threshold"])
-        a_out, a_cl2 = aes_stage(a, res_a, rb, p, lr_a)
-        b_out, b_cl = aes_stage(b, res_b, ra, p, lr_b)
+        a_out, a_cl2, _ = aes_stage(a, res_a, rb, p, lr_a, base_learn_mask=learn_a,
+                                    max_ratio=info["ratio_ba"], partner_ratio=info["ratio_ab"])
+        b_out, b_cl, _ = aes_stage(b, res_b, ra, p, lr_b, base_learn_mask=learn_b,
+                                   max_ratio=info["ratio_ab"], partner_ratio=info["ratio_ba"])
         a_cl = a_cl2
 
-    return (a_out * ga).astype(np.float32), (b_out * gb).astype(np.float32), log
+    return (a_out * g_joint).astype(np.float32), (b_out * g_joint).astype(np.float32), log
 
 
 def _to_int16(x):

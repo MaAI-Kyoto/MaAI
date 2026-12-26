@@ -19,7 +19,7 @@ from scipy.signal import butter, sosfilt, sosfilt_zi
 from .._bands import resolve_frame_params
 from .aec import PBFDAFStream
 from .aes2 import ResidualSuppressorV2Pair
-from .delay import OnlineDelayEstimator
+from .delay import BidirectionalDTD
 from .resample import StreamResampler
 
 DEFAULTS = dict(
@@ -27,13 +27,14 @@ DEFAULTS = dict(
     block=None,               # None: 16 ms at sr (256 @ 16 kHz, 384 @ 24 kHz, 768 @ 48 kHz)
     margin=None,              # None: 2 ms at sr (32 @ 16 kHz, 48 @ 24 kHz, 96 @ 48 kHz)
     passes=2,
-    n_part=12,                # filter length = block * n_part (192 ms)
-    mu_max=0.5,
+    n_part=20,                # filter length = block * n_part (320 ms)
+    mu_max=0.75,
     dtd_ratio_db=6.0,
+    dtd_auto=True,            # PHAT-guided gain-invariant bidirectional double-talk calibration
     near_hold_ms=300.0,
     hpf_hz=60.0,
     aes=True,                 # False: linear AEC only (least distortion, more residual bleed)
-    aes_t60=0.3,
+    aes_t60=0.35,
     aes_pow_path=True,
     aes_beta=0.7,             # residual suppression strength
     aes_floor_db=-25.0,       # band gain floor during near-end speech
@@ -107,11 +108,14 @@ class BleedCanceller:
                 n_bands=p["aes_n_bands"], dd_alpha=p["aes_dd_alpha"], absent_db=p["aes_absent_db"],
                 near_thr_db=p["aes_near_thr_db"], lookahead_ms=p["aes_lookahead_ms"],
                 post_ms=p["aes_post_ms"], cng=p["aes_cng"], refine=p["aes_refine"], res_cap=p["aes_res_cap"])
-        self.delay_est = [OnlineDelayEstimator(hop=B, sr=sr, dtd_ratio_db=p["dtd_ratio_db"]) for _ in range(2)]
+        self.dtd = BidirectionalDTD(
+            hop=B, sr=sr, dtd_ratio_db=p["dtd_ratio_db"],
+            near_hold_ms=p["near_hold_ms"], auto_calibrate=p["dtd_auto"]
+        )
         # The AES reference is aligned with the estimated delay (bleed lags the reference by margin, as
         # in the offline version). The AEC reference is not re-aligned: its long filter absorbs the delay
         # and re-aligning on the fly would shift the filter taps.
-        self.max_lag = self.delay_est[0].max_lag
+        self.max_lag = self.dtd.max_lag
         self.aes_ref_delay = [VariableDelay(self.max_lag) for _ in range(2)]
         aes_lat = self.aes2.latency if self.aes2 is not None else 0
         self.latency = p["passes"] * margin + aes_lat
@@ -120,20 +124,23 @@ class BleedCanceller:
     def process(self, a, b):
         """a, b: signals at ``sr`` of length ``block``. Returns (a_out, b_out), delayed by ``latency`` samples."""
         mics = (np.asarray(a, np.float64), np.asarray(b, np.float64))
-        # Delay estimation for monitoring (ch0: B->A, ch1: A->B)
-        for c in range(2):
-            d = self.delay_est[c].process(mics[c], mics[1 - c])
+        far_a, far_b, ratio_ba, ratio_ab = self.dtd.process(mics[0], mics[1])
+        far_pair = (far_a, far_b)
+        ratio_pair = (ratio_ba, ratio_ab)
+
+        # Delay estimation for monitoring & AES reference alignment (ch0: B->A, ch1: A->B)
+        for c, d in enumerate((self.dtd.delay_ba, self.dtd.delay_ab)):
             if d is not None:
                 target = int(np.clip(round(d), 0, self.max_lag))
                 if abs(target - self.aes_ref_delay[c].delay) >= 2:
                     self.aes_ref_delay[c].delay = target
 
         refs = (mics[1], mics[0])  # 1st-pass reference = partner's raw mic
-        for it, (aecs, dls) in enumerate(zip(self.aec, self.mic_delay)):
+        for aecs, dls in zip(self.aec, self.mic_delay):
             lin, est, mic_d = [], [], []
             for c in range(2):
                 m = dls[c].process(mics[c])
-                e, y = aecs[c].process(m, refs[c])
+                e, y = aecs[c].process(m, refs[c], far_single_ext=far_pair[c])
                 lin.append(e)
                 est.append(y)
                 mic_d.append(m)
@@ -143,12 +150,13 @@ class BleedCanceller:
         if self.aes2 is None:
             return lin[0], lin[1]
         aes_refs = [self.aes_ref_delay[c].process(last_refs[c]) for c in range(2)]
-        return self.aes2.process(lin, est, mic_d, aes_refs)
+        return self.aes2.process(lin, est, mic_d, aes_refs, ratio_pair=ratio_pair)
 
     def status(self):
         """Return a dict describing the current adaptation state (for monitoring)."""
         st = dict(blocks=self.n_blocks, latency_ms=1000 * self.latency / self.p["sr"],
-                  delay_b_to_a=self.delay_est[0].delay, delay_a_to_b=self.delay_est[1].delay,
+                  delay_b_to_a=self.dtd.delay_ba, delay_a_to_b=self.dtd.delay_ab,
+                  coupling_db=[self.dtd.mu_b, self.dtd.mu_a],
                   aes_ref_delay=[d.delay for d in self.aes_ref_delay],
                   aec=[[a.stats() for a in aecs] for aecs in self.aec])
         if self.aes2 is not None:

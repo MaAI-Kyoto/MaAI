@@ -278,10 +278,74 @@ def test_high_sample_rates():
         assert diff < 1e-9
 
 
+def test_challenging_conditions():
+    """Verify high-precision separation under strong bleed + gain asymmetry, cold start, and speaker movement."""
+    rng = np.random.default_rng(7)
+    dur = 80
+    sA, _ = sf.read(WAV_A, frames=dur * SR)
+    sB, _ = sf.read(WAV_B, frames=dur * SR)
+    n = min(len(sA), len(sB))
+    # Shift sB by 25 s so the two channels from the same dialogue actually overlap during "AB" segments
+    sB = np.roll(sB[:n], 25 * SR)
+    sA, sB = sA[:n] / np.std(sA[:n]), sB / np.std(sB)
+
+    seg = 8 * SR
+    # t = 0..32 s: initial geometry; t = 32 s: acoustic path shift, followed by solo B and solo A
+    # segments (32..64 s) so both directions observe and track the new path before double-talk (64..80 s).
+    labels = np.array(["A", "B", "AB", "B", "B", "A", "B", "A", "B", "AB"])
+    lab = labels[(np.arange(n) // seg) % len(labels)]
+    sA = sA * np.isin(lab, ["A", "AB"])
+    sB = sB * np.isin(lab, ["B", "AB"])
+
+    own = lambda s_, d: s_ + fftconvolve(s_, rir(rng, d, -15.0, length=2800), mode="full")[:n]
+    sA, sB = own(sA, 38), own(sB, 41)
+
+    # Strong close-mic bleed (-4.5 dB) + +3 dB hardware gain mismatch on mic A + mid-session path shift at t=32 s
+    mid = 32 * SR
+    cf = int(0.15 * SR)
+    w2 = np.zeros(n)
+    w2[mid - cf:mid + cf] = np.linspace(0, 1, 2 * cf)
+    w2[mid + cf:] = 1.0
+    w1 = 1.0 - w2
+    bleedA = (w1 * fftconvolve(sB, rir(rng, 58, -4.5, length=2800), mode="full")[:n]
+              + w2 * fftconvolve(sB, rir(rng, 63, -4.5, length=2800), mode="full")[:n])
+    bleedB = (w1 * fftconvolve(sA, rir(rng, 60, -4.5, length=2800), mode="full")[:n]
+              + w2 * fftconvolve(sA, rir(rng, 65, -4.5, length=2800), mode="full")[:n])
+
+    gain_a = 10.0 ** (3.0 / 20.0)
+    sA_g = sA * gain_a
+    mA = sA_g + bleedA * gain_a + 1e-3 * rng.standard_normal(n)
+    mB = sB + bleedB + 1e-3 * rng.standard_normal(n)
+    scale = 0.5 / max(np.abs(mA).max(), np.abs(mB).max())
+    sig = dict(mA=mA * scale, mB=mB * scale, sA=sA_g * scale, sB=sB * scale, lab=lab, sr=SR)
+
+    # Real-time: adapts despite -1.5 dB effective bleed-to-ref ratio and tracks the t=32 s path change
+    x = np.stack([sig["mA"], sig["mB"]], 1)
+    sp = StreamProcessor(SR, hpf_hz=0)
+    y = stream(sp, x, 256)
+    k = sp.engine.latency
+    oA_rt = np.concatenate([y[k:, 0], np.zeros(k)])
+    r_rt = evaluate(sig, oA_rt, burn_sec=56)
+    _report("realtime strong-asym+move", r_rt)
+    assert r_rt["erle"] >= 25.0 and (r_rt["sdr_out"] - r_rt["sdr_in"]) >= 10.0 and r_rt["corr"] >= 0.98
+
+    # Offline: pre-warmed from t=0 (burn_sec=0!) on strong asymmetric bleed (stationary geometry)
+    bleedA0 = fftconvolve(sB, rir(rng, 58, -4.5, length=2800), mode="full")[:n]
+    bleedB0 = fftconvolve(sA, rir(rng, 60, -4.5, length=2800), mode="full")[:n]
+    mA0 = (sA_g + bleedA0 * gain_a + 1e-3 * rng.standard_normal(n)) * scale
+    mB0 = (sB + bleedB0 + 1e-3 * rng.standard_normal(n)) * scale
+    sig0 = dict(mA=mA0, mB=mB0, sA=sA_g * scale, sB=sB * scale, lab=lab, sr=SR)
+    oA_off, _, _ = process_pair(sig0["mA"], sig0["mB"], SR, hpf_hz=0)
+    r_off = evaluate(sig0, oA_off.astype(np.float64), burn_sec=0)
+    _report("offline strong-asym (from t=0)", r_off)
+    assert r_off["erle"] >= 25.0 and (r_off["sdr_out"] - r_off["sdr_in"]) >= 12.0 and r_off["corr"] >= 0.98
+
+
 if __name__ == "__main__":
     test_resampler()
     test_realtime()
     test_offline()
     test_bleed_cancel_input()
     test_high_sample_rates()
+    test_challenging_conditions()
     print("PASS")

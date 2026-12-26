@@ -83,9 +83,9 @@ class _Stage:
 
 
 class ResidualSuppressorV2Pair:
-    def __init__(self, block=None, sr=16000, nfft=None, hop=None, beta=0.7, floor_db=-25.0, t60=0.3,
-                 dtd_ratio_db=6.0, near_hold_ms=300.0, leak_alpha=0.005, leak_min=1e-3, n_pow_taps=None,
-                 pow_mu=0.1, use_pow_path=True, n_bands=48, dd_alpha=0.6, absent_db=-30.0, near_thr_db=3.0,
+    def __init__(self, block=None, sr=16000, nfft=None, hop=None, beta=0.7, floor_db=-25.0, t60=0.35,
+                 dtd_ratio_db=6.0, near_hold_ms=300.0, leak_alpha=0.006, leak_min=5e-4, n_pow_taps=None,
+                 pow_mu=0.14, use_pow_path=True, n_bands=48, dd_alpha=0.6, absent_db=-30.0, near_thr_db=3.0,
                  lookahead_ms=0.0, post_ms=250.0, cng=1.0, refine=True, res_cap=True, seed=0):
         block, _, nfft = resolve_frame_params(sr, block=block, nfft=nfft)
         hop = hop or nfft // 4
@@ -96,10 +96,11 @@ class ResidualSuppressorV2Pair:
         self.win = np.sqrt(np.hanning(nfft + 1)[:nfft])
         self.ola_scale = hop / (nfft / 2)
         if n_pow_taps is None:
-            n_pow_taps = max(1, int(round(0.1 * sr / hop)))
+            n_pow_taps = max(1, int(round(0.13 * sr / hop)))
         self.W, fc = erb_bands(K, sr, n_bands)
         self.speech = (fc >= 200) & (fc <= 4000)
         self.dtd = 10 ** (dtd_ratio_db / 10)
+        self.max_ratio_default = 1.0 / self.dtd
         self.hold_frames = int(near_hold_ms * 1e-3 * sr / hop)
         self.near_thr = 10 ** (near_thr_db / 10)
         self.absent = 10 ** (absent_db / 10)
@@ -120,7 +121,8 @@ class ResidualSuppressorV2Pair:
         self.hold = [0, 0]
         # Look-ahead FIFO (pre-filled with zero frames for a constant delay)
         zero = dict(E=np.zeros(K, complex), Ep=np.zeros(K), Yp=np.zeros(K), Eb=np.zeros(len(self.W)),
-                    Rb1=np.full(len(self.W), 1e-20), N=np.zeros(K), learn=False, Mp=0.0)
+                    Rb1=np.full(len(self.W), 1e-20), N=np.zeros(K), learn=False, Mp=0.0,
+                    max_ratio=self.max_ratio_default)
         self.fifo = [deque([dict(zero) for _ in range(self.L)]) for _ in range(2)]
         self.raw = [deque([False] * (self.L + self.post + 1), maxlen=self.L + self.post + 1) for _ in range(2)]
         self.pres = [0.0, 0.0]
@@ -128,7 +130,7 @@ class ResidualSuppressorV2Pair:
         self.last_gain = [1.0, 1.0]
         self.last_presence = [0.0, 0.0]
 
-    def _analyze(self, c):
+    def _analyze(self, c, max_ratio, partner_ratio):
         """Analyze the newest frame (learning, residual estimate, speech decision) and push it to the FIFO."""
         fe, fy, fm, fr = self.buf[c]
         w = self.win
@@ -141,11 +143,12 @@ class ResidualSuppressorV2Pair:
         em, er = fm @ fm, fr @ fr
         M = np.fft.rfft(fm * w)
         Mp_sum = float((M.real ** 2 + M.imag ** 2).sum())  # windowed mic power (stage-2 learning decision)
-        if em > self.dtd * er:
+        inv_partner = 1.0 / max(partner_ratio, 1e-6)
+        if em > inv_partner * er:
             self.hold[c] = self.hold_frames
         elif self.hold[c] > 0:
             self.hold[c] -= 1
-        learn = er > self.dtd * em and er > self.energy_floor and self.hold[c] == 0
+        learn = (em < max_ratio * er) and (er > self.energy_floor) and (self.hold[c] == 0)
         R1 = self.st1[c].residual(Ep, Yp, Xp, learn)
         N = self.ms[c].update(Ep)
         W = self.W
@@ -154,7 +157,7 @@ class ResidualSuppressorV2Pair:
         sp = self.speech
         near_pow = np.maximum(Eb - 2.0 * b * Rb1 - Nb, 0.0)[sp].sum()
         self.raw[c].append(bool(near_pow > self.near_thr * (b * Rb1 + Nb)[sp].sum()))
-        self.fifo[c].append(dict(E=E, Ep=Ep, Yp=Yp, Eb=Eb, Rb1=Rb1, N=N, learn=learn, Mp=Mp_sum))
+        self.fifo[c].append(dict(E=E, Ep=Ep, Yp=Yp, Eb=Eb, Rb1=Rb1, N=N, learn=learn, Mp=Mp_sum, max_ratio=max_ratio))
 
     def _presence(self, c):
         """Near-end speech presence (0..1) of the FIFO head frame (look-ahead L, hangover post frames)."""
@@ -163,10 +166,10 @@ class ResidualSuppressorV2Pair:
         self.pres[c] = p
         return p
 
-    def _frame(self):
+    def _frame(self, ratio_pair):
         h, W = self.hop, self.W
         for c in range(2):
-            self._analyze(c)
+            self._analyze(c, ratio_pair[c], ratio_pair[1 - c])
         fr = [self.fifo[c].popleft() for c in range(2)]
         G1b = [self.st1[c].gain(fr[c]["Eb"], fr[c]["Rb1"]) for c in range(2)]
         prs = [self._presence(c) for c in range(2)]
@@ -181,7 +184,7 @@ class ResidualSuppressorV2Pair:
                 Xp2 = C1.real ** 2 + C1.imag ** 2
                 # Stage 2 learns only when the partner's clean output is well above our own mic
                 # (learning on frames where the reference was deeply suppressed makes H diverge)
-                learn2 = f["learn"] and Xp2.sum() > self.dtd * f["Mp"]
+                learn2 = f["learn"] and (f["Mp"] < f["max_ratio"] * Xp2.sum())
                 R2 = self.st2[c].residual(f["Ep"], f["Yp"], Xp2, learn2)
                 Gb = self.st2[c].gain(f["Eb"], W @ R2 + 1e-20)
             else:
@@ -201,8 +204,10 @@ class ResidualSuppressorV2Pair:
             self.ola[c, -h:] = 0.0
         return outs
 
-    def process(self, e, y, mic, ref):
+    def process(self, e, y, mic, ref, ratio_pair=None):
         """Each argument is a list of two channels (length ``block`` each). Returns (out_a, out_b), delayed by ``latency``."""
+        if ratio_pair is None:
+            ratio_pair = (self.max_ratio_default, self.max_ratio_default)
         h = self.hop
         out = [[], []]
         for s in range(0, self.block, h):
@@ -212,7 +217,7 @@ class ResidualSuppressorV2Pair:
                 self.buf[c, 1, -h:] = y[c][s:s + h]
                 self.buf[c, 2, -h:] = mic[c][s:s + h]
                 self.buf[c, 3, -h:] = ref[c][s:s + h]
-            oa, ob = self._frame()
+            oa, ob = self._frame(ratio_pair)
             out[0].append(oa)
             out[1].append(ob)
         return np.concatenate(out[0]), np.concatenate(out[1])
