@@ -18,16 +18,19 @@ leak_k and H are learned only in far-end-only frames.
 """
 import numpy as np
 
-from .._bands import _MinStat, erb_bands
+from .._bands import _MinStat, erb_bands, resolve_frame_params
 
 
-def residual_echo_suppress_v2(e, y, mic, ref, sr=16000, nfft=512, hop=None, beta=0.7, floor_db=-25.0,
+def residual_echo_suppress_v2(e, y, mic, ref, sr=16000, nfft=None, hop=None, beta=0.7, floor_db=-25.0,
                               t60=0.3, dtd_ratio_db=6.0, near_hold_ms=300.0, leak_alpha=0.005,
                               leak_min=1e-3, n_pow_taps=None, pow_mu=0.1, use_pow_path=True,
                               n_bands=48, dd_alpha=0.6, absent_db=-30.0, near_thr_db=3.0,
                               pre_ms=60.0, post_ms=250.0, cng=1.0, res_cap=True, seed=0, return_clean=False):
+    if nfft is None:
+        _, _, nfft = resolve_frame_params(sr)
     hop = hop or nfft // 4
     K = nfft // 2 + 1
+    energy_floor = 1e-8 * (nfft / 512.0)
     win = np.sqrt(np.hanning(nfft + 1)[:nfft])
     ola_scale = hop / (nfft / 2)  # OLA normalization of sqrt-Hann analysis/synthesis (1 at hop=nfft/2)
     if n_pow_taps is None:
@@ -79,7 +82,7 @@ def residual_echo_suppress_v2(e, y, mic, ref, sr=16000, nfft=512, hop=None, beta
                 hold = hold_frames
             elif hold > 0:
                 hold -= 1
-            learn = er > dtd * em and er > 1e-8 and hold == 0
+            learn = er > dtd * em and er > energy_floor and hold == 0
             Hx = (H * Xhist).sum(0)
             if learn:
                 num = (1 - leak_alpha) * num + leak_alpha * Ep

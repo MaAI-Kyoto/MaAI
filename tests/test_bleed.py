@@ -10,16 +10,17 @@ Run: python tests/test_bleed.py   (or pytest tests/test_bleed.py)
 """
 import os
 import sys
+import tempfile
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import fftconvolve, resample_poly
+from scipy.signal import butter, fftconvolve, resample_poly, sosfilt
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from maai import MaaiInput  # noqa: E402
-from maai.bleed import StreamProcessor, process_pair  # noqa: E402
+from maai.bleed import BleedCanceller, StreamProcessor, process_files, process_pair  # noqa: E402
 from maai.bleed.realtime.resample import StreamResampler  # noqa: E402
 
 SR = 16000
@@ -28,58 +29,85 @@ WAV_B = os.path.join(ROOT, "example", "wav_sample", "jpn_sumida_16k.wav")
 _CACHE = {}
 
 
-def rir(rng, delay, gain_db, t60=0.25, length=2400):
+def rir(rng, delay, gain_db, t60=0.25, length=2400, sr=SR):
     h = np.zeros(length)
     t = np.arange(length - delay)
-    tail = rng.standard_normal(length - delay) * 10 ** (-3 * t / (t60 * SR))
+    tail = rng.standard_normal(length - delay) * 10 ** (-3 * t / (t60 * sr))
     tail[0] = 4.0  # direct sound
     h[delay:] = tail
     return h / np.sqrt(np.sum(h ** 2)) * 10 ** (gain_db / 20)
 
 
-def build(dur=240, seed=0):
-    """Synthetic two-speaker signals. Returns dict(mA, mB, sA, sB, lab, labels, seg)."""
-    key = (dur, seed)
+def build(dur=240, seed=0, sr=SR):
+    """Synthetic two-speaker signals at ``sr``. Returns dict(mA, mB, sA, sB, lab, labels, seg, sr)."""
+    key = (dur, seed, sr)
     if key in _CACHE:
         return _CACHE[key]
     rng = np.random.default_rng(seed)
     sA, _ = sf.read(WAV_A, frames=int(dur * SR))
     sB, _ = sf.read(WAV_B, frames=int(dur * SR))
+    if sr != SR:
+        g = np.gcd(sr, SR)
+        sA = resample_poly(sA, sr // g, SR // g)
+        sB = resample_poly(sB, sr // g, SR // g)
     n = min(len(sA), len(sB))
     sA, sB = sA[:n] / np.std(sA[:n]), sB[:n] / np.std(sB[:n])
 
+    # For rates above 16 kHz, add band-limited high-frequency energy above 8 kHz (modulated by
+    # each speaker's envelope) so tests also verify full-band preservation and bleed cancellation.
+    if sr > SR:
+        hi_lo, hi_hi = 8500.0, min(0.45 * sr, 18000.0)
+        sos_hi = butter(4, [hi_lo, hi_hi], "bandpass", fs=sr, output="sos")
+        env_sos = butter(2, 20.0, "lowpass", fs=sr, output="sos")
+        for arr in (sA, sB):
+            env = np.sqrt(np.maximum(sosfilt(env_sos, arr ** 2), 0.0))
+            hf = sosfilt(sos_hi, rng.standard_normal(n))
+            hf /= np.std(hf) + 1e-12
+            arr += 0.25 * env * hf
+
     # schedule (10 s units): A only, B only, both, ...
-    seg = 10 * SR
+    seg = 10 * sr
     labels = np.array(["A", "B", "AB", "B", "A", "AB"])
     lab = labels[(np.arange(n) // seg) % len(labels)]
     sA = sA * np.isin(lab, ["A", "AB"])
     sB = sB * np.isin(lab, ["B", "AB"])
 
     # weak room reverb on the own voice (lapel mics also pick up diffuse reverb)
-    own = lambda s_: s_ + fftconvolve(s_, rir(rng, 40, -15.0), mode="full")[:n]
+    scale_sr = sr / SR
+    rir_len = int(round(2400 * scale_sr))
+    d_own = int(round(40 * scale_sr))
+    d_b2a = int(round(72 * scale_sr))
+    d_a2b = int(round(74 * scale_sr))
+    own = lambda s_: s_ + fftconvolve(s_, rir(rng, d_own, -15.0, length=rir_len, sr=sr), mode="full")[:n]
     sA, sB = own(sA), own(sB)
-    bleedA = fftconvolve(sB, rir(rng, 72, -8.0), mode="full")[:n]
-    bleedB = fftconvolve(sA, rir(rng, 74, -8.0), mode="full")[:n]
+    bleedA = fftconvolve(sB, rir(rng, d_b2a, -8.0, length=rir_len, sr=sr), mode="full")[:n]
+    bleedB = fftconvolve(sA, rir(rng, d_a2b, -8.0, length=rir_len, sr=sr), mode="full")[:n]
     mA = sA + bleedA + 1e-3 * rng.standard_normal(n)
     mB = sB + bleedB + 1e-3 * rng.standard_normal(n)
     scale = 0.5 / max(np.abs(mA).max(), np.abs(mB).max())
     mA, mB, sA, sB = (v * scale for v in (mA, mB, sA, sB))
-    _CACHE[key] = dict(mA=mA, mB=mB, sA=sA, sB=sB, lab=lab, labels=labels, seg=seg)
+    _CACHE[key] = dict(mA=mA, mB=mB, sA=sA, sB=sB, lab=lab, labels=labels, seg=seg, sr=sr)
     return _CACHE[key]
 
 
 def evaluate(sig, oA, burn_sec=60):
-    mA, sA, lab = sig["mA"], sig["sA"], sig["lab"]
+    mA, sA, lab, sr = sig["mA"], sig["sA"], sig["lab"], sig["sr"]
     n = len(mA)
-    idx = np.arange(n) >= burn_sec * SR  # exclude the convergence period
+    idx = np.arange(n) >= burn_sec * sr  # exclude the convergence period
     bonly, both = idx & (lab == "B"), idx & (lab == "AB")
     db = lambda num, den: 10 * np.log10(np.sum(num ** 2) / np.sum(den ** 2))
-    return dict(
+    res = dict(
         erle=db(mA[bonly], oA[bonly]),
         sdr_in=db(sA[both], mA[both] - sA[both]),
         sdr_out=db(sA[both], oA[both] - sA[both]),
         corr=np.corrcoef(oA[both], sA[both])[0, 1],
     )
+    if sr > SR:
+        sos_hi = butter(4, 8500.0, "highpass", fs=sr, output="sos")
+        m_hi, s_hi, o_hi = (sosfilt(sos_hi, v) for v in (mA, sA, oA))
+        res["hf_erle"] = db(m_hi[bonly], o_hi[bonly])
+        res["hf_corr"] = np.corrcoef(o_hi[both], s_hi[both])[0, 1]
+    return res
 
 
 def stream(sp, x, chunk, rng=None):
@@ -93,8 +121,9 @@ def stream(sp, x, chunk, rng=None):
 
 
 def _report(name, r):
+    extra = f", >8.5kHz ERLE {r['hf_erle']:.1f} dB / corr {r['hf_corr']:.3f}" if "hf_erle" in r else ""
     print(f"[{name}] ERLE {r['erle']:.1f} dB, double-talk SDR {r['sdr_in']:.1f} -> {r['sdr_out']:.1f} dB, "
-          f"corr {r['corr']:.3f}")
+          f"corr {r['corr']:.3f}{extra}")
 
 
 def test_resampler():
@@ -188,9 +217,71 @@ def test_bleed_cancel_input():
     print("[BleedCancel] on/off switching OK")
 
 
+def test_high_sample_rates():
+    for sr, exp_block, exp_margin in ((24000, 384, 48), (48000, 768, 96)):
+        eng = BleedCanceller(sr=sr)
+        assert eng.block == exp_block and eng.p["margin"] == exp_margin
+        assert abs(1000 * eng.latency / sr - 28.0) < 1e-9
+
+        sig = build(dur=90, seed=0, sr=sr)
+        x = np.stack([sig["mA"], sig["mB"]], 1)
+
+        # Real-time native processing at 24 kHz / 48 kHz (sr=None keeps sr_in)
+        sp = StreamProcessor(sr, sr=None, hpf_hz=0)
+        assert sp.down.passthrough and sp.up.passthrough and sp.out_sr == sr
+        chunk = sr // 100  # 10 ms
+        y = stream(sp, x, chunk)
+        k = sp.engine.latency
+        oA = np.concatenate([y[k:, 0], np.zeros(k)])
+        r = evaluate(sig, oA, burn_sec=30)
+        _report(f"realtime {sr // 1000}kHz, latency {1000 * k / sr:.0f} ms", r)
+        assert r["erle"] >= 20 and r["corr"] >= 0.95
+        assert r["hf_erle"] >= 15 and r["hf_corr"] >= 0.90
+
+        # Offline native processing + WAV file I/O
+        oA_off, oB_off, log = process_pair(sig["mA"], sig["mB"], sr, sr=sr, hpf_hz=0)
+        assert log["params"]["sr"] == sr and log["params"]["block"] == exp_block
+        r_off = evaluate(sig, oA_off.astype(np.float64), burn_sec=30)
+        _report(f"offline {sr // 1000}kHz", r_off)
+        assert r_off["erle"] >= 20 and r_off["corr"] >= 0.95
+        assert r_off["hf_erle"] >= 15 and r_off["hf_corr"] >= 0.90
+
+        # process_files writes WAVs at the requested sample rate
+        with tempfile.TemporaryDirectory() as td:
+            in_path = os.path.join(td, f"in_{sr}.wav")
+            sf.write(in_path, x[: sr * 5].astype(np.float32), sr, subtype="PCM_16")
+            paths = process_files(stereo=in_path, out_dir=td, sr=sr)
+            assert sf.info(paths["s1"]).samplerate == sr
+            assert sf.info(paths["stereo"]).samplerate == sr
+
+        # MaaiInput.BleedCancel at 24 kHz / 48 kHz matches StreamProcessor
+        x_short = x[: sr * 10]
+        sp_ref = StreamProcessor(sr, sr=sr)
+        ref = stream(sp_ref, x_short, exp_block)
+        c1, c2 = MaaiInput.Chunk(), MaaiInput.Chunk()
+        bc = MaaiInput.BleedCancel(c1, c2, sr=sr)
+        assert bc.SAMPLING_RATE == sr and bc.FRAME_SIZE == sr // 100
+        assert abs(bc.latency_ms - 44.0) < 1e-9
+        F = bc.FRAME_SIZE
+        ch1, ch2 = bc.get_channel(0), bc.get_channel(1)
+        q1, q2 = ch1.subscribe(), ch2.subscribe()
+        bc.start()
+        for i in range(0, len(x_short), F):
+            c1.put_chunk(x_short[i:i + F, 0])
+            c2.put_chunk(x_short[i:i + F, 1])
+        n_frames = (len(ref) // F) - 1
+        out1 = np.array([ch1.get_audio_data(q1) for _ in range(n_frames)]).reshape(-1)
+        out2 = np.array([ch2.get_audio_data(q2) for _ in range(n_frames)]).reshape(-1)
+        n = len(out1)
+        diff = max(np.abs(out1 - ref[:n, 0]).max(), np.abs(out2 - ref[:n, 1]).max())
+        print(f"[BleedCancel {sr // 1000}kHz] max diff vs StreamProcessor: {diff:.2e}, latency {bc.latency_ms:.1f} ms")
+        assert diff < 1e-9
+
+
 if __name__ == "__main__":
     test_resampler()
     test_realtime()
     test_offline()
     test_bleed_cancel_input()
+    test_high_sample_rates()
     print("PASS")

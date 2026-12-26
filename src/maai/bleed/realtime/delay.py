@@ -12,11 +12,14 @@ class OnlineDelayEstimator:
     def __init__(self, hop=256, sr=16000, max_lag_ms=30.0, dtd_ratio_db=6.0, forget_sec=30.0,
                  update_sec=1.0, min_frames=200):
         self.hop = hop
-        self.nfft = 4 * hop
         self.frame = 2 * hop
-        self.win = np.hanning(self.frame)
         self.max_lag = int(max_lag_ms * 1e-3 * sr)
+        self.nfft = 4 * hop
+        while self.nfft <= 2 * self.max_lag:
+            self.nfft *= 2
+        self.win = np.hanning(self.frame)
         self.dtd = 10 ** (dtd_ratio_db / 10)
+        self.energy_floor = 1e-8 * (self.frame / 512.0)
         self.lam = 1.0 - hop / (forget_sec * sr)
         self.update_every = max(1, int(update_sec * sr / hop))
         self.min_frames = min_frames
@@ -34,7 +37,7 @@ class OnlineDelayEstimator:
         self.br[:h], self.br[h:] = self.br[h:], ref
         self.t += 1
         em, er = self.bm @ self.bm, self.br @ self.br
-        if er > self.dtd * em and er > 1e-8:
+        if er > self.dtd * em and er > self.energy_floor:
             M = np.fft.rfft(self.bm * self.win, self.nfft)
             R = np.fft.rfft(self.br * self.win, self.nfft)
             self.S = self.lam * self.S + M * np.conj(R)

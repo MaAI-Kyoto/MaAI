@@ -1,7 +1,30 @@
-"""Helpers shared by the real-time and offline residual suppressors (v2)."""
+"""Helpers shared by the real-time and offline bleed-removal modules."""
 from collections import deque
 
 import numpy as np
+
+
+def resolve_frame_params(sr, block=None, margin=None, nfft=None):
+    """Resolve sample-count parameters scaled to ``sr`` (16 ms block, 2 ms margin, 32 ms FFT).
+
+    Exact values for standard sample rates:
+        - 16000 Hz: block=256, margin=32, nfft=512  (hop=128)
+        - 24000 Hz: block=384, margin=48, nfft=768  (hop=192)
+        - 48000 Hz: block=768, margin=96, nfft=1536 (hop=384)
+    """
+    sr = int(sr)
+    if sr <= 0:
+        raise ValueError(f"Sample rate must be positive, got {sr}")
+    hop_ref = max(4, int(round(sr * 128 / 16000 / 4)) * 4)
+    block = 2 * hop_ref if block is None else int(block)
+    margin = max(1, int(round(sr * 32 / 16000))) if margin is None else int(margin)
+    if nfft is None:
+        nfft = 4 * hop_ref
+        if block % (nfft // 4) != 0 and block % 2 == 0:
+            nfft = 2 * block
+    else:
+        nfft = int(nfft)
+    return block, margin, nfft
 
 
 def erb_bands(K, sr, n_bands=48, min_bins=2):

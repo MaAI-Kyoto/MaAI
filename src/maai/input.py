@@ -670,6 +670,13 @@ class BleedCancel(Base):
                 "BleedCancel needs a 2-channel source (e.g. Mic(channels=2)) or two mono sources "
                 "(BleedCancel(source_ch1, source_ch2))."
             )
+        sr1 = getattr(source, 'SAMPLING_RATE', self.SAMPLING_RATE)
+        if source_ch2 is not None:
+            sr2 = getattr(source_ch2, 'SAMPLING_RATE', sr1)
+            if sr1 != sr2:
+                raise ValueError(f"Sample rate mismatch between sources: {sr1} vs {sr2}")
+        self.SAMPLING_RATE = int(params["sr"]) if params.get("sr") is not None else int(sr1)
+        self.FRAME_SIZE = max(1, int(round(self.SAMPLING_RATE * 0.01)))
         self.source = source
         self.source_ch2 = source_ch2
         self.channels = 2

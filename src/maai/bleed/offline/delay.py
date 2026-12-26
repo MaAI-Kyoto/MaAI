@@ -1,8 +1,10 @@
 """Delay estimation: block-wise GCC-PHAT with clock drift compensation (offline)."""
 import numpy as np
 
+from .._bands import resolve_frame_params
 
-def gcc_phat_block(mic, ref, max_lag, sr, frame=512, ratio_db=6.0):
+
+def gcc_phat_block(mic, ref, max_lag, sr, frame=None, ratio_db=6.0):
     """Estimate the delay [samples] of ``ref`` bleeding into ``mic`` (positive: ref leads).
 
     The cross spectrum is averaged only over frames where ``ref`` dominates ``mic`` (far-end only)
@@ -11,11 +13,15 @@ def gcc_phat_block(mic, ref, max_lag, sr, frame=512, ratio_db=6.0):
     Returns:
         tuple: (delay, peak_strength), or (None, 0) if there are no usable frames.
     """
+    if frame is None:
+        _, _, frame = resolve_frame_params(sr)
     n = min(len(mic), len(ref)) // frame
     if n < 4:
         return None, 0.0
     hop = frame // 2
     nfft = 2 * frame
+    while nfft <= 2 * max_lag:
+        nfft *= 2
     win = np.hanning(frame)
     starts = np.arange(0, n * frame - frame, hop)
     em = np.array([np.mean(mic[s:s + frame] ** 2) for s in starts])

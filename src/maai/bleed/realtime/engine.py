@@ -1,20 +1,22 @@
 """Real-time 2ch (two lapel mics) speaker-bleed canceller.
 
-BleedCanceller  : core processor working on ``block`` samples at 16 kHz
+BleedCanceller  : core processor working on ``block`` samples at ``sr`` (16 / 24 / 48 kHz etc.)
                   (bidirectional x 2-pass linear AEC + residual suppression v2)
 StreamProcessor : wrapper accepting any sample rate / chunk length (resampling, HPF, blocking)
 
 Signal flow (side A; side B is symmetric):
     A mic --delay m--> AEC1(ref = B mic)                -> e_A1 --+ (reference of B's 2nd pass)
     A mic --delay 2m-> AEC2(ref = e_B1) -> AES -> A out
-    m = margin (default 32 samples = 2 ms). The mic is delayed slightly relative to the reference
-    so that a causal filter can model the bleed even if the two input paths differ a little in delay.
+    m = margin (default 2 ms: 32 @ 16 kHz, 48 @ 24 kHz, 96 @ 48 kHz). The mic is delayed slightly
+    relative to the reference so that a causal filter can model the bleed even if the two input
+    paths differ a little in delay.
 Algorithmic latency: passes * margin + AES latency
-    = 64 + (nfft - hop) + look-ahead = 64 + 384 + 0 samples = 28 ms at 16 kHz (no look-ahead by default).
+    = 4 ms + 24 ms + look-ahead = 28 ms (no look-ahead by default).
 """
 import numpy as np
 from scipy.signal import butter, sosfilt, sosfilt_zi
 
+from .._bands import resolve_frame_params
 from .aec import PBFDAFStream
 from .aes2 import ResidualSuppressorV2Pair
 from .delay import OnlineDelayEstimator
@@ -22,10 +24,10 @@ from .resample import StreamResampler
 
 DEFAULTS = dict(
     sr=16000,
-    block=256,
-    margin=32,
+    block=None,               # None: 16 ms at sr (256 @ 16 kHz, 384 @ 24 kHz, 768 @ 48 kHz)
+    margin=None,              # None: 2 ms at sr (32 @ 16 kHz, 48 @ 24 kHz, 96 @ 48 kHz)
     passes=2,
-    n_part=12,                # filter length = block * n_part (192 ms at 16 kHz)
+    n_part=12,                # filter length = block * n_part (192 ms)
     mu_max=0.5,
     dtd_ratio_db=6.0,
     near_hold_ms=300.0,
@@ -75,7 +77,7 @@ class VariableDelay:
 
 
 class BleedCanceller:
-    """Core real-time bleed canceller for two synchronized 16 kHz channels.
+    """Core real-time bleed canceller for two synchronized channels at ``sr`` (16 / 24 / 48 kHz etc.).
 
     Keyword arguments override :data:`DEFAULTS`. Call :meth:`process` with ``block`` samples
     per channel; the output is delayed by :attr:`latency` samples.
@@ -86,17 +88,21 @@ class BleedCanceller:
         if unknown:
             raise TypeError(f"Unknown bleed canceller parameter(s): {sorted(unknown)}")
         p = dict(DEFAULTS, **kw)
+        sr = int(p["sr"])
+        B, margin, nfft = resolve_frame_params(sr, block=p["block"], margin=p["margin"])
+        p["sr"] = sr
+        p["block"] = B
+        p["margin"] = margin
         self.p = p
-        B, sr = p["block"], p["sr"]
         self.block = B
         aec_kw = dict(block=B, n_part=p["n_part"], mu_max=p["mu_max"], dtd_ratio_db=p["dtd_ratio_db"],
                       near_hold_ms=p["near_hold_ms"], sr=sr)
         self.aec = [[PBFDAFStream(**aec_kw) for _ in range(2)] for _ in range(p["passes"])]  # [pass][ch]
-        self.mic_delay = [[DelayLine(p["margin"] * (i + 1)) for _ in range(2)] for i in range(p["passes"])]
+        self.mic_delay = [[DelayLine(margin * (i + 1)) for _ in range(2)] for i in range(p["passes"])]
         self.aes2 = None
         if p["aes"]:
             self.aes2 = ResidualSuppressorV2Pair(
-                block=B, sr=sr, beta=p["aes_beta"], floor_db=p["aes_floor_db"], t60=p["aes_t60"],
+                block=B, sr=sr, nfft=nfft, beta=p["aes_beta"], floor_db=p["aes_floor_db"], t60=p["aes_t60"],
                 dtd_ratio_db=p["dtd_ratio_db"], near_hold_ms=p["near_hold_ms"], use_pow_path=p["aes_pow_path"],
                 n_bands=p["aes_n_bands"], dd_alpha=p["aes_dd_alpha"], absent_db=p["aes_absent_db"],
                 near_thr_db=p["aes_near_thr_db"], lookahead_ms=p["aes_lookahead_ms"],
@@ -108,11 +114,11 @@ class BleedCanceller:
         self.max_lag = self.delay_est[0].max_lag
         self.aes_ref_delay = [VariableDelay(self.max_lag) for _ in range(2)]
         aes_lat = self.aes2.latency if self.aes2 is not None else 0
-        self.latency = p["passes"] * p["margin"] + aes_lat
+        self.latency = p["passes"] * margin + aes_lat
         self.n_blocks = 0
 
     def process(self, a, b):
-        """a, b: 16 kHz signals of length ``block``. Returns (a_out, b_out), delayed by ``latency`` samples."""
+        """a, b: signals at ``sr`` of length ``block``. Returns (a_out, b_out), delayed by ``latency`` samples."""
         mics = (np.asarray(a, np.float64), np.asarray(b, np.float64))
         # Delay estimation for monitoring (ch0: B->A, ch1: A->B)
         for c in range(2):
@@ -165,6 +171,8 @@ class StreamProcessor:
     """
 
     def __init__(self, sr_in, out_sr=None, **kw):
+        if "sr" in kw and kw["sr"] is None:
+            kw = dict(kw, sr=int(sr_in))
         self.engine = BleedCanceller(**kw)
         p = self.engine.p
         self.sr = p["sr"]

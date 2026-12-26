@@ -14,6 +14,7 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import butter, resample_poly, sosfiltfilt
 
+from .._bands import resolve_frame_params
 from .aes2 import residual_echo_suppress_v2
 from .delay import align_reference, estimate_delay
 from .pbfdaf import pbfdaf
@@ -21,9 +22,9 @@ from .pbfdaf import pbfdaf
 DEFAULTS = dict(
     sr=16000,
     hpf_hz=60.0,
-    margin=32,           # how many samples the reference leads the bleed
-    block=256,
-    n_part=12,           # filter length = block * n_part (192 ms at 16 kHz)
+    margin=None,         # None: 2 ms at sr (32 @ 16 kHz, 48 @ 24 kHz, 96 @ 48 kHz)
+    block=None,          # None: 16 ms at sr (256 @ 16 kHz, 384 @ 24 kHz, 768 @ 48 kHz)
+    n_part=12,           # filter length = block * n_part (192 ms)
     mu_max=0.5,
     adapt_mode="far_single",
     near_hold_ms=300.0,  # freeze adaptation after near-end speech
@@ -74,8 +75,9 @@ def aes_stage(mic, res, ref_al, p, log):
     if not p["aes"]:
         return res["e"], res["e"]
     t0 = time.time()
+    _, _, nfft = resolve_frame_params(p["sr"], block=p["block"])
     out, st, clean = residual_echo_suppress_v2(
-        res["e"], res["y"], mic, ref_al, sr=p["sr"], beta=p["aes_beta"], floor_db=p["aes_floor_db"],
+        res["e"], res["y"], mic, ref_al, sr=p["sr"], nfft=nfft, beta=p["aes_beta"], floor_db=p["aes_floor_db"],
         t60=p["aes_t60"], dtd_ratio_db=p["dtd_ratio_db"], near_hold_ms=p["near_hold_ms"],
         use_pow_path=p["aes_pow_path"], dd_alpha=p["aes_dd_alpha"], absent_db=p["aes_absent_db"],
         near_thr_db=p["aes_near_thr_db"], pre_ms=p["aes_pre_ms"], post_ms=p["aes_post_ms"],
@@ -92,7 +94,8 @@ def process_pair(a, b, sr_in, **kw):
         a (np.ndarray): Mono signal of speaker 1's mic.
         b (np.ndarray): Mono signal of speaker 2's mic (same clock / start as ``a``).
         sr_in (int): Sample rate of ``a`` and ``b``.
-        **kw: Overrides of :data:`DEFAULTS`.
+        **kw: Overrides of :data:`DEFAULTS` (pass ``sr=24000`` / ``sr=48000`` for higher rates,
+            or ``sr=None`` to keep ``sr_in``).
 
     Returns:
         tuple: (a_clean, b_clean, log). The outputs are float32 at ``sr`` (16 kHz by default).
@@ -101,7 +104,11 @@ def process_pair(a, b, sr_in, **kw):
     if unknown:
         raise TypeError(f"Unknown bleed removal parameter(s): {sorted(unknown)}")
     p = dict(DEFAULTS, **kw)
-    sr = p["sr"]
+    sr = int(sr_in) if p["sr"] is None else int(p["sr"])
+    block, margin, _ = resolve_frame_params(sr, block=p["block"], margin=p["margin"])
+    p["sr"] = sr
+    p["block"] = block
+    p["margin"] = margin
     a = preprocess(np.asarray(a, np.float64), sr_in, sr, p["hpf_hz"])
     b = preprocess(np.asarray(b, np.float64), sr_in, sr, p["hpf_hz"])
     n = min(len(a), len(b))
@@ -167,7 +174,8 @@ def process_files(s1=None, s2=None, stereo=None, out_dir=".", prefix=None, **par
     """Apply offline bleed removal to recorded files and write the results.
 
     Give either two mono files (``s1``, ``s2``) or one stereo file (``stereo``, L=s1, R=s2).
-    Writes ``{prefix}_s1.wav``, ``{prefix}_s2.wav``, ``{prefix}_stereo.wav`` (16 kHz, PCM16)
+    Writes ``{prefix}_s1.wav``, ``{prefix}_s2.wav``, ``{prefix}_stereo.wav`` (PCM16 at ``sr``,
+    16 kHz by default; supports 16 / 24 / 48 kHz etc. or ``sr=None`` to keep the input rate)
     and ``{prefix}_bleed_log.json`` into ``out_dir``.
 
     Args:

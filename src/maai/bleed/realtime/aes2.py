@@ -22,7 +22,7 @@ from collections import deque
 
 import numpy as np
 
-from .._bands import _MinStat, erb_bands
+from .._bands import _MinStat, erb_bands, resolve_frame_params
 
 
 class _Stage:
@@ -83,13 +83,15 @@ class _Stage:
 
 
 class ResidualSuppressorV2Pair:
-    def __init__(self, block=256, sr=16000, nfft=512, hop=None, beta=0.7, floor_db=-25.0, t60=0.3,
+    def __init__(self, block=None, sr=16000, nfft=None, hop=None, beta=0.7, floor_db=-25.0, t60=0.3,
                  dtd_ratio_db=6.0, near_hold_ms=300.0, leak_alpha=0.005, leak_min=1e-3, n_pow_taps=None,
                  pow_mu=0.1, use_pow_path=True, n_bands=48, dd_alpha=0.6, absent_db=-30.0, near_thr_db=3.0,
                  lookahead_ms=0.0, post_ms=250.0, cng=1.0, refine=True, res_cap=True, seed=0):
+        block, _, nfft = resolve_frame_params(sr, block=block, nfft=nfft)
         hop = hop or nfft // 4
         assert block % hop == 0, "block must be a multiple of hop"
         self.block, self.hop, self.nfft = block, hop, nfft
+        self.energy_floor = 1e-8 * (nfft / 512.0)
         self.K = K = nfft // 2 + 1
         self.win = np.sqrt(np.hanning(nfft + 1)[:nfft])
         self.ola_scale = hop / (nfft / 2)
@@ -143,7 +145,7 @@ class ResidualSuppressorV2Pair:
             self.hold[c] = self.hold_frames
         elif self.hold[c] > 0:
             self.hold[c] -= 1
-        learn = er > self.dtd * em and er > 1e-8 and self.hold[c] == 0
+        learn = er > self.dtd * em and er > self.energy_floor and self.hold[c] == 0
         R1 = self.st1[c].residual(Ep, Yp, Xp, learn)
         N = self.ms[c].update(Ep)
         W = self.W
